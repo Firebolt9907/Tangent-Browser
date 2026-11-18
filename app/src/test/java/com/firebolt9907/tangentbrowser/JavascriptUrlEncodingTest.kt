@@ -1,5 +1,8 @@
 package com.firebolt9907.tangentbrowser
 
+import com.firebolt9907.tangentbrowser.ui.content.AddressFieldProbe
+import com.firebolt9907.tangentbrowser.ui.content.LoginFieldProbe
+import com.firebolt9907.tangentbrowser.ui.content.asJavascriptUrl
 import com.firebolt9907.tangentbrowser.ui.content.buildViewportSpacerScript
 import com.firebolt9907.tangentbrowser.ui.content.encodeJavascriptUrl
 import com.firebolt9907.tangentbrowser.ui.content.OtpAutofill
@@ -38,5 +41,25 @@ class JavascriptUrlEncodingTest {
         assertTrue(url.contains("%25360"))
         assertTrue(url.contains("%2520"))
         assertEquals(source.removePrefix("javascript:"), URLDecoder.decode(url.removePrefix("javascript:"), "UTF-8"))
+    }
+
+    // A detector built without the scheme was handed to loadUrl as a bare "URL": Gecko failed it
+    // with ERROR_MALFORMED_URI and replaced the just-loaded page with about:blank.
+    @Test
+    fun `per-load detectors are javascript URLs`() {
+        for (script in listOf(
+            AddressFieldProbe.buildDetectScript(),
+            LoginFieldProbe.buildDetectScript(),
+            OtpAutofill.buildDetectScript(),
+        )) {
+            assertTrue(script.trimStart().take(40), script.trimStart().startsWith("javascript:"))
+        }
+    }
+
+    @Test
+    fun `injection helper adds a missing javascript scheme`() {
+        assertEquals("javascript:(function(){})()", asJavascriptUrl("\n  (function(){})()"))
+        assertEquals(" javascript:void 0", asJavascriptUrl(" javascript:void 0"))
+        assertEquals("javascript:void%200", encodeJavascriptUrl(asJavascriptUrl("void 0")))
     }
 }

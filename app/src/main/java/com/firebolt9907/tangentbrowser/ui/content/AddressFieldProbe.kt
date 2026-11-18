@@ -18,7 +18,7 @@ internal object AddressFieldProbe {
     fun forget(tabId: String?) { if (tabId != null) fields.remove(tabId) }
 
     fun buildDetectScript(): String = """
-        (function() {
+        javascript:(function() {
             if (window.__tangentAddressField) return;
             window.__tangentAddressField = true;
             function report(event) {

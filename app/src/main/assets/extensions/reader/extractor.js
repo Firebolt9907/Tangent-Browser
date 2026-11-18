@@ -923,7 +923,16 @@ if (typeof browser !== 'undefined' && browser.runtime && browser.runtime.connect
         h.indexOf('mastodon') >= 0 || h.indexOf('mstdn') >= 0;
     }
 
+    /* Cost of the last extraction, so the mutation loop below can back off on heavy pages. */
+    var lastCostMs = 0;
+    var lastRunAt = 0;
+
     function run() {
+      var t0 = Date.now();
+      try { runOnce(); } finally { lastRunAt = Date.now(); lastCostMs = lastRunAt - t0; }
+    }
+
+    function runOnce() {
       var data = null;
       if (isSocialHost()) {
         try { data = tangentExtractSocial(); } catch (e) { data = null; }
@@ -958,7 +967,10 @@ if (typeof browser !== 'undefined' && browser.runtime && browser.runtime.connect
     var ticks = 0;
     var timer = setInterval(function () {
       ticks++;
-      if (dirty) { dirty = false; try { run(); } catch (e) {} }
+      /* Back off on heavy pages: an extraction that cost 140 ms (bbc.com) re-run every 800 ms
+         while ads mutate the DOM held the page's main thread for a second-plus during load. Keep
+         re-extraction to ~1/8 of the main thread; the work stays queued (dirty) for a later tick. */
+      if (dirty && Date.now() - lastRunAt >= lastCostMs * 8) { dirty = false; try { run(); } catch (e) {} }
       if (ticks >= 15) clearInterval(timer);
     }, 800);
   })();

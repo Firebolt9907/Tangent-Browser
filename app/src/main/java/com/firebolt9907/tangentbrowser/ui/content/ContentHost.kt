@@ -601,7 +601,12 @@ fun ContentHost(
                 if (handled) engineSession.stopLoading()
                 return handled
             }
-            fun triggerInitialReaderCheck() {
+            // [allowScriptFallback] = false at first paint: the reader extension's content script
+            // extracts on its own at document_end (before which no port exists), so injecting the
+            // ~80 KB javascript: extractor there just ran a second, page-realm extraction on every
+            // load (150-300 ms of main thread on news sites). Load-complete keeps the fallback as the
+            // safety net for a session whose content script never connected.
+            fun triggerInitialReaderCheck(allowScriptFallback: Boolean = true) {
                 if (tabId != null) {
                     val isReaderActive = ReaderManager.instance.isReaderActive(tabId)
                     if (isReaderActive && readerExtractedForCurrentLoad) {
@@ -615,7 +620,9 @@ fun ContentHost(
                     // finished installing. Fall back to the matching javascript: prompt extractor
                     // (social vs article) only when no live port received the request.
                     com.firebolt9907.tangentbrowser.ui.reader.ReaderExtension.registerFor(engineSession, tabId)
-                    if (!com.firebolt9907.tangentbrowser.ui.reader.ReaderExtension.requestExtract(engineSession)) {
+                    if (!com.firebolt9907.tangentbrowser.ui.reader.ReaderExtension.requestExtract(engineSession) &&
+                        (allowScriptFallback || !com.firebolt9907.tangentbrowser.ui.reader.ReaderExtension.isReady())
+                    ) {
                         if (com.firebolt9907.tangentbrowser.ui.reader.SocialExtractor.isSocialUrl(currentUrl)) {
                             com.firebolt9907.tangentbrowser.ui.reader.SocialExtractor.extract(engineSession, tabId)
                         } else {
@@ -688,7 +695,7 @@ fun ContentHost(
                     notifyPainted()
                     if (tabId != null) {
                         suppressJavascriptLoadCallback = true
-                        triggerInitialReaderCheck()
+                        triggerInitialReaderCheck(allowScriptFallback = false)
                     }
                 }
 

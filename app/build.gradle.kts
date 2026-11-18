@@ -54,6 +54,7 @@ android {
         versionName = tangentVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "PAGE_LOAD_TRACING", "false")
 
         ndk {
             if (project.findProperty("singleAbi") != "false") {
@@ -88,6 +89,16 @@ android {
             initWith(getByName("debug"))
             applicationIdSuffix = ".uitest"
             matchingFallbacks += listOf("debug")
+        }
+        // Release-equivalent build for on-device profiling: separate app ID (never touches the
+        // user's browser data), profileable (src/profiling/AndroidManifest.xml), and page-load
+        // tracing on. Install with `./gradlew :app:installProfiling`.
+        create("profiling") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".profiling"
+            signingConfig = signingConfigs.getByName("localRelease")
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "PAGE_LOAD_TRACING", "true")
         }
         release {
             signingConfig = signingConfigs.getByName(if (uploadKeystore != null) "upload" else "localRelease")
@@ -232,7 +243,7 @@ androidComponents {
     }
 }
 // The personal google-services.json only describes the regular browser's application ID.
-tasks.matching { it.name == "processUiTestGoogleServices" }.configureEach {
+tasks.matching { it.name == "processUiTestGoogleServices" || it.name == "processProfilingGoogleServices" }.configureEach {
     enabled = false
 }
 

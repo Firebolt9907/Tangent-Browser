@@ -143,6 +143,12 @@ class TangentBrowserComponents(application: Application) {
     // on a user-approved local host (GeckoView has no per-site HTTPS-Only API). See the class doc.
     val httpsOnlyExceptionController =
         HttpsOnlyExceptionController(store, engine, globalPreferencesStore, scope).also { it.start() }
+    init {
+        // Profiling build only: per-load atrace sections + TangentPerf logcat timings.
+        if (com.firebolt9907.tangentbrowser.BuildConfig.PAGE_LOAD_TRACING) {
+            PageLoadTracer(store, scope).start()
+        }
+    }
     // Persist tab thumbnails in filesDir, not cacheDir: cacheDir is disposable storage that Android
     // evicts under storage pressure (common on space-constrained devices), which wiped restored
     // tabs' thumbnails between sessions. filesDir survives until we prune it ourselves (the cache

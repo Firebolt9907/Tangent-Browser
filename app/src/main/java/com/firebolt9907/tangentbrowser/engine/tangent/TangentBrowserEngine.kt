@@ -27,7 +27,7 @@ class TangentBrowserEngine(context: Context) : BrowserEngine {
         safeForSensitiveBrowsing = false,
     )
 
-    val isAvailable: Boolean get() = TangentNative.isPackaged(appContext)
+    val isAvailable: Boolean get() = TangentEngineAvailability.isAvailable(appContext)
 
     override fun createPage(private: Boolean): EnginePage = TangentEnginePage(appContext.assets, renderer, fetcher, private)
 

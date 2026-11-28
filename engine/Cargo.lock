@@ -2302,6 +2302,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tangent-blit"
+version = "0.1.0"
+dependencies = [
+ "jni",
+ "ndk",
+]
+
+[[package]]
 name = "tangent-engine"
 version = "0.1.0"
 dependencies = [

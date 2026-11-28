@@ -317,6 +317,36 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     new_jstring(&mut env, Some(joined))
 }
 
+/// Render into a direct ByteBuffer (shared memory mapped from the browser process) if the page has
+/// damage: tightly packed RGBA rows of `stride` bytes. Returns engine microseconds, or -1 when
+/// nothing needed drawing (buffer untouched), or -2 on a bad buffer. This is the sandboxed path:
+/// an isolated process cannot use Surface buffers (SELinux), so the browser blits the result.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeRenderToBuffer(
+    env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    buffer: jni::objects::JByteBuffer,
+) -> jlong {
+    let p = unsafe { page(handle) };
+    if !p.needs_frame() {
+        return -1;
+    }
+    let vp = p.viewport();
+    let need = vp.width as usize * vp.height as usize * 4;
+    let (Ok(ptr), Ok(cap)) = (env.get_direct_buffer_address(&buffer), env.get_direct_buffer_capacity(&buffer)) else {
+        return -2;
+    };
+    if ptr.is_null() || cap < need {
+        return -2;
+    }
+    // SAFETY: a live direct ByteBuffer of `cap >= need` bytes over shared memory we own a mapping
+    // of. Shared memory is initialised (zero-filled at creation), so viewing it as &mut [u8] is
+    // sound; the browser does not read it until we report frameDone.
+    let out = unsafe { std::slice::from_raw_parts_mut(ptr, need) };
+    p.render(out, vp.width as usize * 4).map_or(-1, |s| (s.resolve_us + s.paint_us) as jlong)
+}
+
 /// Render into an `android.view.Surface` if the page has damage. Returns the frame's total
 /// engine time in microseconds, `-1` when there was nothing to draw (no buffer was dequeued,
 /// so the compositor does no work either), or `-2` on a surface error.

@@ -17,15 +17,8 @@ internal object TangentNative {
         System.loadLibrary("tangent_engine")
     }
 
-    /**
-     * Whether this APK contains the engine (false when built without a Rust toolchain). Checks the
-     * packaged library without loading it, so it is safe to call from the browser process.
-     */
-    fun isPackaged(context: android.content.Context): Boolean {
-        val found = (context.classLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary("tangent_engine") != null
-        if (!found) Log.w("TangentEngine", "libtangent_engine.so not packaged")
-        return found
-    }
+    // Availability checks live in TangentEngineAvailability: referencing this object from the
+    // browser process would load the engine there.
 
     /** [assets] resolves subresources (images, stylesheets) within the packaged test pages. */
     @JvmStatic external fun nativeCreate(

@@ -595,7 +595,7 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
   No timers or polling in the engine. Pinned by `idle_when_nothing_changed` and `FlingAnimatorTest`.
 - **Renderer sandbox:** the engine runs ONLY in `TangentRendererService` (`android:isolatedProcess`,
   `:tangent_renderer`). Never call `TangentNative` from the browser process (its `init` loads the
-  library; use `TangentNative.isPackaged(context)` to check availability). Navigation policy stays
+  library; use `TangentEngineAvailability.isAvailable(context)` to check availability). Navigation policy stays
   in the browser process: the renderer only *requests* navigations (`onLinkActivated`). Keep AIDL
   calls oneway except `detachSurface` (must block, bounded).
 - **Native page handles** are touched only on the renderer's `TangentEngineThread` and destroyed

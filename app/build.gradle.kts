@@ -454,7 +454,9 @@ val buildTangentEngine by tasks.registering {
         // ABI takes hours, later ones reuse engine/target. RUSTY_V8_ARCHIVE skips it entirely.
         val cmd = mutableListOf("bash", File(engineDir, "tools/v8-android/cargo-ndk.sh").path, "-P", "26", "-o", outDir.path)
         abis.forEach { cmd += listOf("-t", it) }
-        cmd += listOf("build", "--release", "-p", "tangent-engine-android")
+        // tangent-engine-android: the engine (sandboxed renderer process only).
+        // tangent-blit: tiny frame-copy helper for the browser process (no engine, no V8).
+        cmd += listOf("build", "--release", "-p", "tangent-engine-android", "-p", "tangent-blit")
         val log = File(temporaryDir, "cargo-ndk.log")
         try {
             // Output goes to a file (not a pipe we read first) so the timeout below really applies.
@@ -472,7 +474,7 @@ val buildTangentEngine by tasks.registering {
                 // build for symbolicating crash stacks.
                 val strip = ndkDir?.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip")
                 if (strip != null && strip.canExecute()) {
-                    outDir.walkTopDown().filter { it.name == "libtangent_engine.so" }.forEach { so ->
+                    outDir.walkTopDown().filter { it.name == "libtangent_engine.so" || it.name == "libtangent_blit.so" }.forEach { so ->
                         val keep = File(symbolsDir, so.parentFile.name).apply { mkdirs() }
                         so.copyTo(File(keep, so.name), overwrite = true)
                         ProcessBuilder(strip.path, "--strip-unneeded", so.path).inheritIO().start().waitFor()

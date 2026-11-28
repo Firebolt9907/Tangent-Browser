@@ -29,7 +29,7 @@ class MainActivity : TangentBrowserActivity() {
             com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.TANGENT
         ) return false
         // Falls back to Gecko when this build has no libtangent_engine.so (EngineChoice contract).
-        if (!com.firebolt9907.tangentbrowser.engine.tangent.TangentNative.isPackaged(this)) return false
+        if (!com.firebolt9907.tangentbrowser.engine.tangent.TangentEngineAvailability.isAvailable(this)) return false
         startActivity(Intent(this, EnginePreviewActivity::class.java))
         finish()
         return true

@@ -50,10 +50,16 @@ What keeps it safe *now* is scope, not sandboxing:
   `content:` are refused with an explicit message. Unit-tested in `TangentUrlPolicyTest`.
 - **No script, no network, no storage** — so no same-origin, cookie or credential surface exists yet.
 - **In-process.** The renderer runs in the app process (no isolated process yet). A memory-safety
-  bug in a parser would be an app compromise; this is why untrusted input is not allowed.
+  bug in a parser would be an app compromise; this is why untrusted input is not allowed. Likewise
+  a Rust panic in the engine aborts the whole app process (no unwinding crosses JNI) — a crash, not
+  memory corruption, but it takes the browser down with it. Out-of-process rendering (ROADMAP M6)
+  fixes both.
 - **Unsafe Rust** is limited to the JNI binding (handle deref, `Box::from_raw`,
   `ANativeWindow` acquisition) with stated invariants (`engine/DECISIONS.md` D8); the core crate has
   none. Third-party crates (264, all permissive/MPL-2.0) contain their own unsafe and are unaudited.
+
+`safeForSensitiveBrowsing` is currently advisory: no code path yet routes real web content to
+the Tangent engine, so nothing enforces it. Whoever adds such a path must gate it on that flag.
 
 Gates before any untrusted (network) content may reach the engine (ROADMAP M4–M6):
 1. Renderer in an `android:isolatedProcess` service; IPC with validated, typed messages.

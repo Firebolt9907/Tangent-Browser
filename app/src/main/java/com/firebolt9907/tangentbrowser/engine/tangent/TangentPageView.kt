@@ -121,7 +121,11 @@ internal class TangentPageView(context: Context) : SurfaceView(context), EngineP
             framesRendered++
             lastFrameMicros = us
         } else if (us == -2L) {
-            Log.w(TAG, "surface render failed; will retry on next damage")
+            // Do NOT reschedule: the damage is still pending, so re-checking needsFrame here would
+            // spin every vsync. The next surfaceChanged or new damage (scroll, load) retries.
+            Log.w(TAG, "surface render failed; retrying on next surface change or damage")
+            fling.cancel()
+            return
         }
         if (fling.isActive || TangentNative.nativeNeedsFrame(handle)) scheduleFrame()
     }

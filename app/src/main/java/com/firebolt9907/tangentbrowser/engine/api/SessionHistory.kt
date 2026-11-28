@@ -29,6 +29,9 @@ class SessionHistory(private val maxEntries: Int = 50) {
         if (index < 0) push(url) else entries[index] = Entry(url)
     }
 
+    /** The entry [delta] steps away from the current one, without moving. */
+    fun peek(delta: Int): Entry? = if (index < 0) null else entries.getOrNull(index + delta)
+
     fun back(): Entry? = if (canGoBack) entries[--index] else null
     fun forward(): Entry? = if (canGoForward) entries[++index] else null
 

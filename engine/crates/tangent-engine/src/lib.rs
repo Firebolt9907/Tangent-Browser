@@ -16,7 +16,7 @@
 
 use std::time::Instant;
 
-use anyrender::ImageRenderer;
+use anyrender::{ImageRenderer, PaintScene};
 use anyrender_vello_cpu::VelloCpuImageRenderer;
 use blitz_dom::{BaseDocument, DocumentConfig, LocalName};
 use blitz_html::HtmlDocument;
@@ -141,9 +141,13 @@ impl Page {
     pub fn tap(&mut self, x_px: f32, y_px: f32) -> TapResult {
         self.ensure_resolved();
         let s = self.viewport.scale;
-        let Some(mut id) = self.doc.element_from_point(x_px / s, y_px / s) else {
+        // `hit` takes document (layout) coordinates, so add the viewport scroll. (Blitz's
+        // `element_from_point` does not account for scroll — taps landed on the wrong element.)
+        let (sx, sy) = self.scroll_offset();
+        let Some(hit) = self.doc.hit(x_px / s + sx as f32, y_px / s + sy as f32) else {
             return TapResult::None;
         };
+        let mut id = hit.node_id;
         let href_attr = LocalName::from("href");
         loop {
             let Some(node) = self.doc.get_node(id) else { return TapResult::None };
@@ -193,16 +197,29 @@ impl Page {
         let t1 = Instant::now();
 
         let doc: &mut BaseDocument = &mut self.doc;
+        // The CSS canvas defaults to white when the root sets no background. Painting it here also
+        // keeps every output pixel opaque, which the opaque SurfaceView layer requires (otherwise
+        // a background-less page shows as black).
+        let paint = |scene: &mut <VelloCpuImageRenderer as ImageRenderer>::ScenePainter<'_>| {
+            let canvas = kurbo::Rect::new(0.0, 0.0, width as f64, height as f64);
+            scene.fill(
+                peniko::Fill::NonZero,
+                kurbo::Affine::IDENTITY,
+                peniko::Color::WHITE,
+                None,
+                &canvas,
+                anyrender::AntiAliasing::default(),
+            );
+            blitz_paint::paint_scene(scene, doc, scale as f64, width, height, 0, 0)
+        };
         if stride == row {
             self.renderer.render(
-                |scene| blitz_paint::paint_scene(scene, doc, scale as f64, width, height, 0, 0),
+                paint,
                 &mut out[..row * height as usize],
             );
         } else {
             self.scratch.resize(row * height as usize, 0);
-            self.renderer.render(
-                |scene| blitz_paint::paint_scene(scene, doc, scale as f64, width, height, 0, 0),
-                &mut self.scratch,
+            self.renderer.render(paint, &mut self.scratch,
             );
             for (y, src) in self.scratch.chunks_exact(row).enumerate() {
                 out[y * stride..y * stride + row].copy_from_slice(src);
@@ -235,8 +252,8 @@ impl Page {
         stats
     }
 
-    /// Release memory that can be rebuilt on demand (Android `onTrimMemory`). The next frame
-    /// is a full repaint.
+    /// Release rasteriser caches and the scratch frame buffer (Android `onTrimMemory`). The DOM,
+    /// styles and layout are kept. The next frame is a full repaint.
     pub fn trim_memory(&mut self) {
         self.scratch = Vec::new();
         self.renderer.reset();

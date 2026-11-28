@@ -11,6 +11,8 @@ blitz-paint.workspace = true
 blitz-traits.workspace = true
 anyrender.workspace = true
 anyrender_vello_cpu.workspace = true
+kurbo = "0.13"
+peniko = "0.6"
 
 [dev-dependencies]
 png = "0.18"

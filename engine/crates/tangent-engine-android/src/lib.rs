@@ -180,21 +180,30 @@ mod surface {
             return -2;
         }
         let Ok(mut guard) = window.lock(None) else { return -2 };
-        // Normally equal to the viewport after set_buffers_geometry; clip defensively if a
-        // resize races us (the host re-sends the new size and the page re-renders).
-        let (bw, bh) = (guard.width(), guard.height());
-        let stride_bytes = guard.stride() * 4;
-        let Some(dst) = guard.bytes() else { return -2 };
-        let stats = p.render_rows(|y, row| {
-            if y >= bh {
-                return;
-            }
-            let start = y * stride_bytes;
-            let n = row.len().min(bw * 4);
-            for (d, s) in dst[start..start + n].iter_mut().zip(&row[..n]) {
+        // We asked for RGBA_8888; refuse anything else rather than mis-index the buffer.
+        if guard.format() != HardwareBufferFormat::R8G8B8A8_UNORM {
+            return -2;
+        }
+        // `lines()` yields exactly the visible width of each row (stride padding excluded).
+        let Some(mut lines) = guard.lines() else { return -2 };
+        let stats = p.render_rows(|_y, row| {
+            let Some(dst) = lines.next() else { return };
+            let n = row.len().min(dst.len());
+            for (d, s) in dst[..n].iter_mut().zip(&row[..n]) {
                 d.write(*s);
             }
+            // If a racing resize made the buffer wider than the frame, never post uninitialised
+            // memory: fill the remainder with opaque white (the canvas colour).
+            for d in &mut dst[n..] {
+                d.write(0xff);
+            }
         });
+        // Rows the frame did not cover (buffer taller than the viewport): same rule.
+        for dst in lines {
+            for d in dst.iter_mut() {
+                d.write(0xff);
+            }
+        }
         drop(guard); // unlock + post
         stats.map_or(-1, |s| (s.resolve_us + s.paint_us) as jlong)
     }

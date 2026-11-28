@@ -419,19 +419,32 @@ val buildTangentEngine by tasks.registering {
     val enabled = tangentEngineEnabled // local copy: the config cache cannot serialize script refs
     onlyIf { enabled }
     inputs.dir(File(engineDir, "crates")).withPropertyName("engineSources")
+    inputs.file(File(engineDir, "Cargo.toml")).withPropertyName("engineWorkspace")
     inputs.file(File(engineDir, "Cargo.lock")).optional()
     outputs.dir(outDir)
+    // A skipped/failed build leaves no library: never consider that up to date, so installing Rust
+    // later (without touching engine sources) still produces the engine on the next build.
+    outputs.upToDateWhen { outDir.walkTopDown().any { it.name.endsWith(".so") } }
     doLast {
+        // Start clean: if this build fails, a previously built (now ABI-stale) library must not
+        // ship — a JNI signature mismatch would only surface as an UnsatisfiedLinkError at call time.
+        outDir.deleteRecursively()
+        outDir.mkdirs()
         val cmd = mutableListOf("cargo", "ndk", "-P", "26", "-o", outDir.path)
         abis.forEach { cmd += listOf("-t", it) }
         cmd += listOf("build", "--release", "-p", "tangent-engine-android")
+        val log = File(temporaryDir, "cargo-ndk.log")
         try {
-            val pb = ProcessBuilder(cmd).directory(engineDir).redirectErrorStream(true)
+            // Output goes to a file (not a pipe we read first) so the timeout below really applies.
+            val pb = ProcessBuilder(cmd).directory(engineDir).redirectErrorStream(true).redirectOutput(log)
             if (ndkDir != null) pb.environment()["ANDROID_NDK_HOME"] = ndkDir.path
             val proc = pb.start()
-            val out = proc.inputStream.bufferedReader().readText()
-            if (!proc.waitFor(30, TimeUnit.MINUTES) || proc.exitValue() != 0) {
-                logger.warn("[tangent-engine] cargo ndk failed; APK will not contain the engine.\n${out.takeLast(4000)}")
+            val finished = proc.waitFor(30, TimeUnit.MINUTES)
+            if (!finished) proc.destroyForcibly()
+            if (!finished || proc.exitValue() != 0) {
+                outDir.deleteRecursively()
+                outDir.mkdirs()
+                logger.warn("[tangent-engine] cargo ndk failed; APK will not contain the engine.\n${log.readText().takeLast(4000)}")
             } else {
                 logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
             }

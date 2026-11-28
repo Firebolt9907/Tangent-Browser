@@ -8,6 +8,7 @@ package com.firebolt9907.tangentbrowser.engine.tangent
  */
 object TangentUrlPolicy {
     const val ASSET_PREFIX = "file:///android_asset/"
+    const val ALLOWED_ASSET_DIR = "engine-preview"
 
     sealed interface Decision {
         /** Load the packaged asset at [assetPath] (relative to `assets/`). */
@@ -29,7 +30,13 @@ object TangentUrlPolicy {
                     ".." -> if (parts.isEmpty()) return Decision.Refused("Path escapes the asset root") else parts.removeLast()
                     else -> parts.addLast(seg)
                 }
-                if (parts.isEmpty()) Decision.Refused("No asset path") else Decision.Asset(parts.joinToString("/"))
+                when {
+                    parts.isEmpty() -> Decision.Refused("No asset path")
+                    // Only the engine's own test pages — not the app's other packaged assets
+                    // (extensions, rule files), which are not meant to be rendered as documents.
+                    parts.first() != ALLOWED_ASSET_DIR -> Decision.Refused("Only the built-in test pages can be opened")
+                    else -> Decision.Asset(parts.joinToString("/"))
+                }
             }
             u.startsWith("http://") || u.startsWith("https://") ->
                 Decision.Refused("The experimental engine has no network stack yet (see COMPATIBILITY.md)")

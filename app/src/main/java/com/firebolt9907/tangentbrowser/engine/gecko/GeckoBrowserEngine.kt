@@ -84,6 +84,7 @@ internal class GeckoEnginePage(
     override fun addObserver(observer: EnginePageObserver) { observers += observer }
     override fun removeObserver(observer: EnginePageObserver) { observers -= observer }
     override fun load(url: String) = session.loadUrl(url)
+    /** concept-engine's loadData has no base-URL parameter, so [baseUrl] is not applied (relative URLs won't resolve). */
     override fun loadData(html: String, baseUrl: String?) = session.loadData(html, "text/html", "UTF-8")
     override fun goBack() = session.goBack()
     override fun goForward() = session.goForward()

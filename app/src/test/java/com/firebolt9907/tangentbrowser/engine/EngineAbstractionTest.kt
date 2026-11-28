@@ -37,6 +37,15 @@ class SessionHistoryTest {
         h.push("a"); h.replace("a2")
         assertEquals(listOf("a2"), h.urls())
     }
+
+    @Test fun peekDoesNotMove() {
+        val h = SessionHistory()
+        assertNull(h.peek(-1))
+        h.push("a"); h.push("b")
+        assertEquals("a", h.peek(-1)?.url)
+        assertNull(h.peek(+1))
+        assertEquals(1, h.index)
+    }
 }
 
 class TangentUrlPolicyTest {
@@ -44,7 +53,10 @@ class TangentUrlPolicyTest {
 
     @Test fun packagedAssetsLoad() {
         assertEquals(Decision.Asset("engine-preview/index.html"), TangentUrlPolicy.decide("${p}engine-preview/index.html"))
-        assertEquals(Decision.Asset("a/c.html"), TangentUrlPolicy.decide("${p}a/./b/../c.html#frag"))
+        assertEquals(
+            Decision.Asset("engine-preview/c.html"),
+            TangentUrlPolicy.decide("${p}engine-preview/./b/../c.html#frag"),
+        )
         assertEquals(Decision.Blank, TangentUrlPolicy.decide("about:blank"))
     }
 
@@ -52,6 +64,16 @@ class TangentUrlPolicyTest {
         assertTrue(TangentUrlPolicy.decide("${p}../../data/secret") is Decision.Refused)
         assertTrue(TangentUrlPolicy.decide("${p}a/../../x") is Decision.Refused)
         assertTrue(TangentUrlPolicy.decide(p) is Decision.Refused)
+        // Other packaged assets (extensions, rules) are not documents for this engine.
+        assertTrue(TangentUrlPolicy.decide("${p}extensions/reader/manifest.json") is Decision.Refused)
+        assertTrue(TangentUrlPolicy.decide("${p}engine-preview/../reader_rules.json") is Decision.Refused)
+        // Encoded dots and backslashes are not decoded: they become literal (non-existent) names
+        // inside the allowed directory, never an escape from it.
+        assertEquals(
+            Decision.Asset("engine-preview/%2e%2e/x"),
+            TangentUrlPolicy.decide("${p}engine-preview/%2e%2e/x"),
+        )
+        assertTrue(TangentUrlPolicy.decide("${p}..\\engine-preview/x") is Decision.Refused)
     }
 
     @Test fun unsupportedSchemesAreRefusedNotFaked() {

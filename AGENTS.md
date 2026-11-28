@@ -123,7 +123,8 @@ foreground at once — the backgrounded one's `EngineView` is released via its l
 `onStop`/`release` in `ContentHost.kt`. Do NOT add a second live `EngineView` *within* one activity.
 
 **The ONLY place calling `engineView.render(session)` is the `DisposableEffect(engineView,
-engineSession, tabId)` block in `ContentHost.kt`.** The `AndroidView { update = … }` lambda must NOT
+engineSession, tabId)` block in `ContentHost.kt`** (sole exception: `engine/gecko/GeckoBrowserEngine`'s
+adapter view, which must never be used inside MainActivity/CustomTabActivity). The `AndroidView { update = … }` lambda must NOT
 call `render()` — if both do, the applier rebinds before `onDispose` runs, so the leaving-tab
 `captureThumbnail` samples the new session and stores it under the wrong cache key (every tab switch
 overwrites the leaving tab's snapshot with the incoming one).

@@ -43,17 +43,24 @@ internal class TangentEnginePage(
     override fun addObserver(observer: EnginePageObserver) { observers += observer }
     override fun removeObserver(observer: EnginePageObserver) { observers -= observer }
 
-    override fun load(url: String) = TangentEngineThread.post { navigate(url, push = true) }
+    override fun load(url: String) = TangentEngineThread.post { navigate(url) { history.push(url) } }
 
     override fun loadData(html: String, baseUrl: String?) = TangentEngineThread.post {
+        if (closed) return@post
         val url = baseUrl ?: "about:blank"
         history.push(url)
         setDocument(html, baseUrl)
     }
 
-    override fun goBack() = TangentEngineThread.post { history.back()?.let { navigate(it.url, push = false) } }
-    override fun goForward() = TangentEngineThread.post { history.forward()?.let { navigate(it.url, push = false) } }
-    override fun reload() = TangentEngineThread.post { history.current?.let { navigate(it.url, push = false) } }
+    // History moves only once the target document has actually loaded, so a refused/missing
+    // target leaves both the visible document and the history index where they were.
+    override fun goBack() = TangentEngineThread.post {
+        history.peek(-1)?.let { navigate(it.url) { history.back() } }
+    }
+    override fun goForward() = TangentEngineThread.post {
+        history.peek(+1)?.let { navigate(it.url) { history.forward() } }
+    }
+    override fun reload() = TangentEngineThread.post { history.current?.let { navigate(it.url) {} } }
     override fun stopLoading() = Unit // Loads are synchronous local reads; nothing to cancel yet.
 
     override fun setLifecycle(state: PageLifecycle) {
@@ -94,7 +101,7 @@ internal class TangentEnginePage(
     fun tap(x: Float, y: Float): Boolean {
         if (handle == 0L) return false
         val href = TangentNative.nativeTap(handle, x, y) ?: return false
-        navigate(href, push = true)
+        navigate(href) { history.push(href) }
         return true
     }
 
@@ -102,7 +109,8 @@ internal class TangentEnginePage(
         if (lifecycle == PageLifecycle.FOREGROUND) frameRequester?.invoke()
     }
 
-    private fun navigate(url: String, push: Boolean) {
+    /** Load [url]; [commitHistory] runs only if a document will replace the current one. */
+    private fun navigate(url: String, commitHistory: () -> Unit) {
         if (closed) return
         when (val d = TangentUrlPolicy.decide(url)) {
             is TangentUrlPolicy.Decision.Refused -> {
@@ -110,7 +118,7 @@ internal class TangentEnginePage(
                 TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, d.reason) } }
             }
             TangentUrlPolicy.Decision.Blank -> {
-                if (push) history.push(url)
+                commitHistory()
                 setDocument("<html></html>", null)
             }
             is TangentUrlPolicy.Decision.Asset -> {
@@ -120,7 +128,7 @@ internal class TangentEnginePage(
                     TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, "Not found: ${d.assetPath}") } }
                     return
                 }
-                if (push) history.push(url)
+                commitHistory()
                 setDocument(html, url)
             }
         }

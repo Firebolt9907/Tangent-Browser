@@ -122,3 +122,24 @@ fn resize_relayouts() {
     assert_eq!(at(45), 255);
     assert_eq!(at(55), 0, "50% of the new 100px width");
 }
+
+#[test]
+fn tap_after_scroll_uses_document_coordinates() {
+    let mut p = page(r#"<html><body style="margin:0">
+        <div style="height:100px"></div>
+        <a href="target.html" style="display:block;height:50px">x</a>
+        <div style="height:2000px"></div></body></html>"#);
+    p.render_to_vec();
+    assert!(p.scroll_by(0.0, 100.0));
+    // The link now occupies viewport y 0..50.
+    assert_eq!(p.tap(10.0, 20.0), TapResult::Link { href: "https://example.test/dir/target.html".into() });
+    assert_eq!(p.tap(10.0, 120.0), TapResult::None);
+}
+
+#[test]
+fn page_without_background_paints_opaque_white_canvas() {
+    let mut p = page("<html><body>hi</body></html>");
+    let buf = p.render_to_vec();
+    assert_eq!(px(&buf, 150, 250), [255, 255, 255, 255]);
+    assert!(buf.chunks_exact(4).all(|c| c[3] == 255), "every pixel must be opaque");
+}

@@ -36,6 +36,9 @@ class TangentBrowserEngine(context: Context) : BrowserEngine {
     override fun createView(context: Context): EnginePageView = TangentPageView(context)
 
     override fun onTrimMemory(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) pages.toList().forEach { it.trimMemory() }
+        @Suppress("DEPRECATION") // Levels are deprecated on API 34+ but still delivered below it.
+        val trim = level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if (trim) pages.toList().forEach { it.trimMemory() }
     }
 }

@@ -57,16 +57,37 @@ pub struct FrameStats {
     pub resolve_us: u64,
     /// Display-list build + rasterisation time in microseconds.
     pub paint_us: u64,
+    pub kind: FrameKind,
 }
 
 /// One document. Not `Send`-shared: a page is driven from a single engine thread.
 pub struct Page {
     doc: HtmlDocument,
     renderer: VelloCpuImageRenderer,
+    /// Second rasteriser sized to the exposed strip during scroll frames.
+    strip_renderer: Option<VelloCpuImageRenderer>,
     viewport: ViewportSize,
     damage: Damage,
-    /// Scratch buffer reused across frames to avoid a per-frame allocation.
-    scratch: Vec<u8>,
+    /// Retained last frame (tightly packed RGBA). Scroll frames shift it and repaint only the
+    /// newly exposed rows. Empty after `trim_memory` (next frame is a full repaint).
+    frame: Vec<u8>,
+    /// Physical-pixel scroll position `frame` was painted at.
+    frame_scroll_px: (i64, i64),
+    /// True when every painted pixel moves rigidly with the root scroll (no `position: fixed` /
+    /// `sticky`, no `background-attachment: fixed`). Recomputed after each restyle/relayout.
+    scroll_invariant: bool,
+    /// Sub-pixel scroll not yet applied, in physical px. Scroll offsets are kept on whole physical
+    /// pixels so a shifted frame is pixel-identical to a full repaint.
+    scroll_remainder: (f32, f32),
+}
+
+/// How a frame was produced (exposed for tests and benchmarks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FrameKind {
+    #[default]
+    Full,
+    /// Old frame shifted; only `repainted_rows` rows were rasterised.
+    ScrollShift { repainted_rows: u32 },
 }
 
 impl Page {
@@ -85,9 +106,13 @@ impl Page {
         Self {
             doc,
             renderer: VelloCpuImageRenderer::new(viewport.width, viewport.height),
+            strip_renderer: None,
             viewport,
             damage: Damage::ALL,
-            scratch: Vec::new(),
+            frame: Vec::new(),
+            frame_scroll_px: (0, 0),
+            scroll_invariant: false,
+            scroll_remainder: (0.0, 0.0),
         }
     }
 
@@ -107,27 +132,52 @@ impl Page {
         self.viewport = viewport;
         self.doc.set_viewport(blitz_viewport(viewport));
         self.renderer.resize(viewport.width, viewport.height);
+        self.frame.clear();
         self.damage |= Damage::ALL;
     }
 
     /// Scroll the root viewport offset by a delta in **physical pixels** (positive `dy` scrolls
     /// down, like `View.scrollBy`; a finger dragging up by N px is `dy = N`). Returns
-    /// true when the scroll position actually changed (false at the document edges), so the
-    /// host can stop flinging and avoid scheduling a pointless frame.
+    /// true when the scroll position actually changed (false at the document edges, or while
+    /// less than one physical pixel has accumulated), so the host can stop flinging and avoid
+    /// scheduling a pointless frame.
     pub fn scroll_by(&mut self, dx_px: f32, dy_px: f32) -> bool {
         self.ensure_resolved();
         let s = self.viewport.scale as f64;
-        let changed = self.doc.scroll_viewport_by_has_changed(-dx_px as f64 / s, -dy_px as f64 / s);
-        if changed {
-            self.damage |= Damage::PAINT;
+        // Apply only whole physical pixels; carry the fraction to the next call so slow drags
+        // still move and nothing drifts.
+        self.scroll_remainder.0 += dx_px;
+        self.scroll_remainder.1 += dy_px;
+        let (wx, wy) = (self.scroll_remainder.0.trunc(), self.scroll_remainder.1.trunc());
+        if wx == 0.0 && wy == 0.0 {
+            return false;
         }
-        changed
+        let before = self.scroll_px();
+        self.doc.scroll_viewport_by_has_changed(-wx as f64 / s, -wy as f64 / s);
+        // Snap to the physical pixel grid (also absorbs float error and edge clamping).
+        let p = self.doc.viewport_scroll();
+        self.doc.set_viewport_scroll(blitz_dom::Point { x: (p.x * s).round() / s, y: (p.y * s).round() / s });
+        let after = self.scroll_px();
+        if after == before {
+            self.scroll_remainder = (0.0, 0.0); // At an edge: don't bank movement against it.
+            return false;
+        }
+        self.scroll_remainder.0 -= wx;
+        self.scroll_remainder.1 -= wy;
+        self.damage |= Damage::SCROLL;
+        true
     }
 
     /// Current viewport scroll offset in CSS pixels.
     pub fn scroll_offset(&self) -> (f64, f64) {
         let p = self.doc.viewport_scroll();
         (p.x, p.y)
+    }
+
+    fn scroll_px(&self) -> (i64, i64) {
+        let s = self.viewport.scale as f64;
+        let p = self.doc.viewport_scroll();
+        ((p.x * s).round() as i64, (p.y * s).round() as i64)
     }
 
     /// Total document height in CSS pixels (after layout).
@@ -179,28 +229,157 @@ impl Page {
         (!t.is_empty()).then(|| t.to_owned())
     }
 
-    /// Rasterise into `out` (RGBA8, premultiplied, tightly packed rows of `stride` bytes) if
-    /// anything changed since the last frame. Returns `None` — doing no work — otherwise.
+    /// Rasterise into `out` (RGBA8, premultiplied, rows of `stride` bytes) if anything changed
+    /// since the last frame. Returns `None` — doing no work — otherwise.
     ///
     /// `stride` may exceed `width * 4` (Android `ANativeWindow_Buffer.stride` padding).
     pub fn render(&mut self, out: &mut [u8], stride: usize) -> Option<FrameStats> {
-        if self.damage.is_empty() {
-            return None;
-        }
-        let ViewportSize { width, height, scale } = self.viewport;
+        let ViewportSize { width, height, .. } = self.viewport;
         let row = width as usize * 4;
         assert!(stride >= row, "stride {stride} < row bytes {row}");
         assert!(out.len() >= stride * (height as usize - 1) + row, "output buffer too small");
+        let stats = self.update_frame()?;
+        if stride == row {
+            out[..row * height as usize].copy_from_slice(&self.frame);
+        } else {
+            for (y, src) in self.frame.chunks_exact(row).enumerate() {
+                out[y * stride..y * stride + row].copy_from_slice(src);
+            }
+        }
+        Some(stats)
+    }
 
+    /// Like [`render`](Self::render) but hands each tightly-packed RGBA row of the retained frame
+    /// to `sink(y, row)`. Used by platform bindings whose destination memory cannot soundly be
+    /// viewed as `&mut [u8]` (e.g. a locked `ANativeWindow` buffer, which Rust must treat as
+    /// possibly uninitialised).
+    pub fn render_rows(&mut self, mut sink: impl FnMut(usize, &[u8])) -> Option<FrameStats> {
+        let stats = self.update_frame()?;
+        let row = self.viewport.width as usize * 4;
+        for (y, r) in self.frame.chunks_exact(row).enumerate() {
+            sink(y, r);
+        }
+        Some(stats)
+    }
+
+    /// Release rasteriser caches and the retained frame (Android `onTrimMemory`). The DOM,
+    /// styles and layout are kept. The next frame is a full repaint.
+    pub fn trim_memory(&mut self) {
+        self.frame = Vec::new();
+        self.strip_renderer = None;
+        self.renderer.reset();
+        self.damage |= Damage::PAINT;
+    }
+
+    /// Convenience for tests/benchmarks: force a full repaint into a fresh tightly-packed buffer.
+    pub fn render_to_vec(&mut self) -> Vec<u8> {
+        self.damage |= Damage::PAINT;
+        let mut buf = vec![0u8; self.viewport.width as usize * self.viewport.height as usize * 4];
+        let stride = self.viewport.width as usize * 4;
+        self.render(&mut buf, stride);
+        buf
+    }
+
+    /// Bring `self.frame` up to date with the document. `None` when nothing was damaged.
+    fn update_frame(&mut self) -> Option<FrameStats> {
+        if self.damage.is_empty() {
+            return None;
+        }
         let t0 = Instant::now();
         let resolved = self.ensure_resolved();
         let t1 = Instant::now();
+        let kind = if !self.damage.intersects(Damage::PAINT) {
+            self.scroll_frame().unwrap_or_else(|| self.full_frame())
+        } else {
+            self.full_frame()
+        };
+        let t2 = Instant::now();
+        self.damage = Damage::empty();
+        Some(FrameStats {
+            resolve_us: if resolved { (t1 - t0).as_micros() as u64 } else { 0 },
+            paint_us: (t2 - t1).as_micros() as u64,
+            kind,
+        })
+    }
 
-        let doc: &mut BaseDocument = &mut self.doc;
-        // The CSS canvas defaults to white when the root sets no background. Painting it here also
-        // keeps every output pixel opaque, which the opaque SurfaceView layer requires (otherwise
-        // a background-less page shows as black).
-        let paint = |scene: &mut <VelloCpuImageRenderer as ImageRenderer>::ScenePainter<'_>| {
+    fn full_frame(&mut self) -> FrameKind {
+        let ViewportSize { width, height, scale } = self.viewport;
+        self.frame.resize(width as usize * height as usize * 4, 0);
+        paint_rows(&mut self.renderer, &mut self.doc, scale, width, height, &mut self.frame);
+        self.frame_scroll_px = self.scroll_px();
+        FrameKind::Full
+    }
+
+    /// Shift the retained frame by the scroll delta and paint only the exposed strip. `None`
+    /// when that would not be pixel-exact (fixed/sticky content, horizontal scroll, no frame).
+    fn scroll_frame(&mut self) -> Option<FrameKind> {
+        let ViewportSize { width, height, scale } = self.viewport;
+        let row = width as usize * 4;
+        let h = height as i64;
+        if !self.scroll_invariant || self.frame.len() != row * height as usize {
+            return None;
+        }
+        let (cx, cy) = self.scroll_px();
+        let (fx, fy) = self.frame_scroll_px;
+        let dy = cy - fy;
+        if cx != fx || dy.abs() >= h {
+            return None;
+        }
+        let n = dy.unsigned_abs() as usize;
+        if n == 0 {
+            return Some(FrameKind::ScrollShift { repainted_rows: 0 });
+        }
+        // Content moved up by dy (scrolling down): keep rows [dy, h) at the top, repaint the
+        // bottom strip — and the mirror image when scrolling up.
+        let top = if dy > 0 {
+            self.frame.copy_within(n * row.., 0);
+            height as usize - n
+        } else {
+            self.frame.copy_within(..(height as usize - n) * row, n * row);
+            0
+        };
+        // Paint the strip as a viewport of height n whose scroll origin is `top` px further down.
+        let saved = self.doc.viewport_scroll();
+        self.doc.set_viewport_scroll(blitz_dom::Point { x: saved.x, y: saved.y + top as f64 / scale as f64 });
+        let strip = self.strip_renderer.get_or_insert_with(|| VelloCpuImageRenderer::new(width, n as u32));
+        strip.resize(width, n as u32);
+        paint_rows(strip, &mut self.doc, scale, width, n as u32, &mut self.frame[top * row..(top + n) * row]);
+        self.doc.set_viewport_scroll(saved);
+        self.frame_scroll_px = (cx, cy);
+        Some(FrameKind::ScrollShift { repainted_rows: n as u32 })
+    }
+
+    /// Run style + layout if damage requires it. Returns true if it ran.
+    fn ensure_resolved(&mut self) -> bool {
+        if self.damage.intersects(Damage::STYLE | Damage::LAYOUT) {
+            self.doc.resolve(0.0);
+            self.damage.remove(Damage::STYLE | Damage::LAYOUT);
+            self.damage |= Damage::PAINT;
+            self.scroll_invariant = !has_viewport_anchored_content(&self.doc);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Paint the current viewport (`width` x `height` physical px at the document's scroll origin)
+/// into `out`, starting from an empty scene.
+fn paint_rows(
+    renderer: &mut VelloCpuImageRenderer,
+    doc: &mut BaseDocument,
+    scale: f32,
+    width: u32,
+    height: u32,
+    out: &mut [u8],
+) {
+    renderer.render(
+        |scene| {
+            // vello_cpu keeps recorded commands until reset: without this every frame would also
+            // re-rasterise all previous frames' commands (cost and memory grew per frame).
+            scene.reset();
+            // The CSS canvas defaults to white when the root sets no background. Painting it also
+            // keeps every pixel opaque, which the opaque SurfaceView layer requires.
             let canvas = kurbo::Rect::new(0.0, 0.0, width as f64, height as f64);
             scene.fill(
                 peniko::Fill::NonZero,
@@ -211,76 +390,22 @@ impl Page {
                 anyrender::AntiAliasing::default(),
             );
             blitz_paint::paint_scene(scene, doc, scale as f64, width, height, 0, 0)
-        };
-        if stride == row {
-            self.renderer.render(
-                paint,
-                &mut out[..row * height as usize],
-            );
-        } else {
-            self.scratch.resize(row * height as usize, 0);
-            self.renderer.render(paint, &mut self.scratch,
-            );
-            for (y, src) in self.scratch.chunks_exact(row).enumerate() {
-                out[y * stride..y * stride + row].copy_from_slice(src);
-            }
-        }
-        let t2 = Instant::now();
-        self.damage = Damage::empty();
-        Some(FrameStats {
-            resolve_us: if resolved { (t1 - t0).as_micros() as u64 } else { 0 },
-            paint_us: (t2 - t1).as_micros() as u64,
+        },
+        out,
+    );
+}
+
+/// Whether any box is positioned relative to the viewport rather than the document, so a scroll
+/// is not a rigid translation of the previous frame.
+fn has_viewport_anchored_content(doc: &BaseDocument) -> bool {
+    use style::computed_values::background_attachment::single_value::T as Attachment;
+    use style::computed_values::position::T as Position;
+    doc.tree().iter().any(|(_, node)| {
+        node.primary_styles().is_some_and(|s| {
+            matches!(s.get_box().position, Position::Fixed | Position::Sticky)
+                || s.get_background().background_attachment.0.iter().any(|a| *a == Attachment::Fixed)
         })
-    }
-
-    /// Like [`render`](Self::render) but rasterises into the page's reusable scratch buffer and
-    /// hands each tightly-packed RGBA row to `sink(y, row)`. Used by platform bindings whose
-    /// destination memory cannot soundly be viewed as `&mut [u8]` (e.g. a locked
-    /// `ANativeWindow` buffer, which Rust must treat as possibly uninitialised).
-    pub fn render_rows(&mut self, mut sink: impl FnMut(usize, &[u8])) -> Option<FrameStats> {
-        if self.damage.is_empty() {
-            return None;
-        }
-        let row = self.viewport.width as usize * 4;
-        let mut scratch = std::mem::take(&mut self.scratch);
-        scratch.resize(row * self.viewport.height as usize, 0);
-        let stats = self.render(&mut scratch, row);
-        for (y, r) in scratch.chunks_exact(row).enumerate() {
-            sink(y, r);
-        }
-        self.scratch = scratch;
-        stats
-    }
-
-    /// Release rasteriser caches and the scratch frame buffer (Android `onTrimMemory`). The DOM,
-    /// styles and layout are kept. The next frame is a full repaint.
-    pub fn trim_memory(&mut self) {
-        self.scratch = Vec::new();
-        self.renderer.reset();
-        self.damage |= Damage::PAINT;
-    }
-
-    /// Convenience for tests/benchmarks: render the current state into a fresh tightly-packed
-    /// buffer regardless of damage.
-    pub fn render_to_vec(&mut self) -> Vec<u8> {
-        self.damage |= Damage::PAINT;
-        let mut buf = vec![0u8; self.viewport.width as usize * self.viewport.height as usize * 4];
-        let stride = self.viewport.width as usize * 4;
-        self.render(&mut buf, stride);
-        buf
-    }
-
-    /// Run style + layout if damage requires it. Returns true if it ran.
-    fn ensure_resolved(&mut self) -> bool {
-        if self.damage.intersects(Damage::STYLE | Damage::LAYOUT) {
-            self.doc.resolve(0.0);
-            self.damage.remove(Damage::STYLE | Damage::LAYOUT);
-            self.damage |= Damage::PAINT;
-            true
-        } else {
-            false
-        }
-    }
+    })
 }
 
 fn blitz_viewport(v: ViewportSize) -> Viewport {

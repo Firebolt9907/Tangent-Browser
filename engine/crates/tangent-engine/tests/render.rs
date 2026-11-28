@@ -143,3 +143,108 @@ fn page_without_background_paints_opaque_white_canvas() {
     assert_eq!(px(&buf, 150, 250), [255, 255, 255, 255]);
     assert!(buf.chunks_exact(4).all(|c| c[3] == 255), "every pixel must be opaque");
 }
+
+mod scroll_shift {
+    use tangent_engine::{FrameKind, Page, ViewportSize};
+
+    const RICH: &str = include_str!("../../../fixtures/poc.html");
+    const TEXT: &str = include_str!("../../../fixtures/text-heavy.html");
+
+    /// Every incrementally-produced scroll frame must match a from-scratch render of the same
+    /// scroll position. Not bit-exact: vello_cpu computes coverage in f32 at absolute coordinates,
+    /// so the same shape rasterised at a different y can differ by 1 LSB on edge pixels (seen in
+    /// the shifted region, not just at the seam). Allow ±2 per channel on <0.1% of pixels.
+    fn assert_shift_matches_full(html: &str, vp: ViewportSize, deltas: &[f32]) {
+        let mut inc = Page::load_html(html, None, vp);
+        let row = vp.width as usize * 4;
+        let mut buf = vec![0u8; row * vp.height as usize];
+        inc.render(&mut buf, row).unwrap();
+        let mut shifted = 0;
+        for (i, &dy) in deltas.iter().enumerate() {
+            if !inc.scroll_by(0.0, dy) {
+                continue;
+            }
+            let st = inc.render(&mut buf, row).unwrap();
+            if matches!(st.kind, FrameKind::ScrollShift { .. }) {
+                shifted += 1;
+            }
+            let mut reference = Page::load_html(html, None, vp);
+            reference.render_to_vec();
+            let (sx, sy) = inc.scroll_offset();
+            // Reproduce the exact scroll position (whole physical pixels).
+            assert!(reference.scroll_by((sx * vp.scale as f64) as f32, (sy * vp.scale as f64).round() as f32) || sy == 0.0);
+            assert_eq!(reference.scroll_offset(), inc.scroll_offset(), "step {i}");
+            let full = reference.render_to_vec();
+            let max = buf.iter().zip(&full).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            let diff = buf.iter().zip(&full).filter(|(a, b)| a != b).count();
+            assert!(max <= 2, "step {i} (dy={dy}): channel differs by {max} from a full repaint");
+            assert!(diff * 1000 < buf.len(), "step {i} (dy={dy}): {diff} bytes differ");
+        }
+        assert!(shifted > 0, "expected the scroll-shift path to be used");
+    }
+
+    #[test]
+    fn shifted_frames_equal_full_repaints_rich_page_fractional_density() {
+        assert_shift_matches_full(RICH, ViewportSize::new(412, 700, 2.75 / 2.0),
+            &[24.0, 24.0, 37.0, 1.0, 120.0, -50.0, -13.0, 300.0, 699.0, -24.0, 5.5, 5.5]);
+    }
+
+    #[test]
+    fn shifted_frames_equal_full_repaints_text() {
+        assert_shift_matches_full(TEXT, ViewportSize::new(360, 640, 2.0),
+            &[16.0, 16.0, 16.0, 200.0, -80.0, 3.0, -3.0, 639.0, 640.0, -1000.0]);
+    }
+
+    #[test]
+    fn scroll_frames_repaint_only_the_exposed_strip() {
+        let vp = ViewportSize::new(300, 600, 1.0);
+        let mut p = Page::load_html(TEXT, None, vp);
+        let mut buf = vec![0u8; 300 * 600 * 4];
+        assert_eq!(p.render(&mut buf, 1200).unwrap().kind, FrameKind::Full);
+        p.scroll_by(0.0, 24.0);
+        assert_eq!(p.render(&mut buf, 1200).unwrap().kind, FrameKind::ScrollShift { repainted_rows: 24 });
+        p.scroll_by(0.0, -10.0);
+        assert_eq!(p.render(&mut buf, 1200).unwrap().kind, FrameKind::ScrollShift { repainted_rows: 10 });
+    }
+
+    #[test]
+    fn fixed_and_sticky_content_falls_back_to_full_repaint() {
+        for css in ["position:fixed;top:0", "position:sticky;top:0", "background:url(x) fixed"] {
+            let html = format!(r#"<html><body style="margin:0"><div style="{css};height:40px;background-color:#f00"></div>
+                <div style="height:3000px;background:linear-gradient(#fff,#000)"></div></body></html>"#);
+            let mut p = Page::load_html(&html, None, ViewportSize::new(200, 300, 1.0));
+            let mut buf = vec![0u8; 200 * 300 * 4];
+            p.render(&mut buf, 800).unwrap();
+            assert!(p.scroll_by(0.0, 30.0));
+            assert_eq!(p.render(&mut buf, 800).unwrap().kind, FrameKind::Full, "{css}");
+        }
+    }
+
+    #[test]
+    fn subpixel_drags_accumulate_instead_of_being_lost() {
+        let mut p = Page::load_html(TEXT, None, ViewportSize::new(200, 300, 1.0));
+        p.render_to_vec();
+        let moved = (0..10).filter(|_| p.scroll_by(0.0, 0.4)).count();
+        assert_eq!(p.scroll_offset().1, 4.0);
+        assert_eq!(moved, 4, "only calls that complete a whole pixel produce a frame");
+    }
+
+    #[test]
+    fn repeated_frames_do_not_accumulate_work() {
+        // Regression: vello_cpu kept previous frames' commands, so cost grew every frame.
+        let vp = ViewportSize::new(400, 800, 1.0);
+        let mut p = Page::load_html(RICH, None, vp);
+        let mut buf = vec![0u8; 400 * 800 * 4];
+        let mut first = 0;
+        let mut last = 0;
+        for i in 0..40 {
+            p.scroll_by(0.0, if i % 2 == 0 { 5.0 } else { -5.0 });
+            let t = std::time::Instant::now();
+            p.render_to_vec();
+            let us = t.elapsed().as_micros();
+            if i < 5 { first += us } else if i >= 35 { last += us }
+            let _ = &mut buf;
+        }
+        assert!(last < first * 3, "full repaints got slower over time: first5={first}us last5={last}us");
+    }
+}

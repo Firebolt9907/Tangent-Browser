@@ -53,8 +53,8 @@ the Android binding copies into an `ANativeWindow` (SurfaceView layer).
 
 **Why.** Zero GPU-device setup, no driver variance, deterministic tests, and on a static page the
 energy cost is zero because nothing renders (damage gating). It gets a correct end-to-end pipeline
-on a phone with the least code. *It is not the final answer for scrolling*: every scroll currently
-repaints the whole viewport (~10–22 ms on the host for the fixtures; see BENCHMARKS.md).
+on a phone with the least code. Scrolling uses a retained frame that is shifted, with only the
+exposed strip rasterised (~1.5 ms per fling frame on the host; see BENCHMARKS.md).
 
 **Next (proposed).** Retained layers + scroll by compositing (move a cached texture, repaint only
 newly exposed strips), then a GPU backend. Candidates: `anyrender_vello` (Vello on wgpu/Vulkan;

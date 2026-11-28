@@ -13,6 +13,7 @@ anyrender.workspace = true
 anyrender_vello_cpu.workspace = true
 kurbo = "0.13"
 peniko = "0.6"
+stylo = { version = "0.24", default-features = false }
 
 [dev-dependencies]
 png = "0.18"

@@ -15,7 +15,7 @@
 `cargo run --release -p tangent-engine --example bench -- <iterations> [fixtures…]` — one JSON line
 per fixture with medians of: `parse_us` (HTML → DOM), `resolve_us` (style + layout), `paint_us`
 (display list + raster of a full frame), `scroll_paint_us` (frame after a 200 px scroll),
-`idle_frame_ns` (render call with no damage), `peak_rss_kib` (process VmHWM).
+`fling_frame_us` / `fling_60_total_us` (60 consecutive 24 px scroll frames), `idle_frame_ns` (render call with no damage), `peak_rss_kib` (process VmHWM).
 Viewport 1080×2400 @ 2.75 (a typical 412-CSS-px phone).
 
 ### Results — 2026-11-28, host, NOT representative of phones
@@ -27,10 +27,30 @@ x86_64 container, 4 vCPU, release build, sequential style, single-threaded raste
 | `poc.html` (gradients, shadows, radii, flex) | 13.3 ms | 4.6 ms | 17.5 ms | 22.0 ms | 0.38 µs | 28 MiB |
 | `text-heavy.html` (40 sections, ~11k words) | 8.4 ms | 17.3 ms | 7.6 ms | 8.1 ms | 0.27 µs | 35 MiB |
 
-Reading: the idle path is effectively free (the energy contract holds). **Scroll frames repaint the
-whole viewport**, so they cost as much as a first paint and exceed a 120 Hz budget on rich pages —
-the main motivation for M2 (retained layers / compositor scrolling). Parse time on `poc.html` is
-dominated by first-use Stylo/UA-stylesheet setup, not HTML size.
+Reading (at the time): the idle path was effectively free, but every scroll repainted the whole
+viewport. Parse time on `poc.html` is dominated by first-use Stylo/UA-stylesheet setup.
+
+### Scroll-shift rendering — 2026-11-28, same host, 5 iterations
+
+`fling_frame_us` = median frame of 60 consecutive 24-physical-px scroll frames (a fling).
+
+| Fixture | fling frame before | fling frame after | 60-frame fling before → after | peak RSS before → after |
+|---|---|---|---|---|
+| `poc.html` | 225.7 ms | **1.49 ms** | 12.93 s → **0.090 s** | 64 → **38 MiB** |
+| `text-heavy.html` | 23.0 ms | **1.59 ms** | 1.50 s → **0.094 s** | 117 → **47 MiB** |
+
+Two changes, both in `tangent-engine`:
+1. **Bug fix:** vello_cpu keeps recorded commands until the scene is reset, and nothing reset it,
+   so frame *N* re-rasterised every command from frames 1…*N*. Cost and memory grew per frame.
+2. **Retained frame + scroll shift:** scroll offsets snap to whole physical pixels; a pure scroll
+   moves the previous frame with `memmove` and rasterises only the newly exposed strip. Pages with
+   `position: fixed/sticky` or `background-attachment: fixed`, horizontal scrolls, and any
+   style/layout change take the full-repaint path. Shifted frames are checked against full
+   repaints in `tests/render.rs` (≤ ±2 per channel on < 0.1 % of pixels — vello_cpu's f32
+   coverage is not exactly translation-invariant).
+
+Remaining per-frame cost is dominated by copying the retained frame into the window buffer
+(~10 MB at 1080×2400); zero-copy buffer submission is ROADMAP M2 item 3.
 
 ## Device protocol (implemented, not yet executed)
 

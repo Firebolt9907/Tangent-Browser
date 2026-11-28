@@ -11,6 +11,8 @@ impl Damage {
     pub const STYLE: Damage = Damage(1 << 0);
     pub const LAYOUT: Damage = Damage(1 << 1);
     pub const PAINT: Damage = Damage(1 << 2);
+    /// Only the root scroll offset changed: the retained frame can be shifted.
+    pub const SCROLL: Damage = Damage(1 << 3);
     pub const ALL: Damage = Damage(0b111);
 
     pub const fn empty() -> Self {

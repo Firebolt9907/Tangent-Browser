@@ -28,7 +28,8 @@ Status words: **done** (implemented + tested), **built** (compiles, not device-v
 
 ## M2 — Scrolling and frames that scale
 
-1. Retained raster layers; scroll by compositing + repaint of exposed strips only.
+1. ~~Retained frame; scroll by shifting + repaint of exposed strips only~~ — **done** (BENCHMARKS.md).
+   Next: per-layer retention so fixed/sticky pages also avoid full repaints.
 2. `ANativeWindow_setFrameRate` / `SurfaceControl` frame-rate votes: low when static, display rate
    while interacting. ADPF performance-hint session for the engine thread.
 3. Zero-copy: render into `AHardwareBuffer`s submitted via `SurfaceControl.Transaction`.

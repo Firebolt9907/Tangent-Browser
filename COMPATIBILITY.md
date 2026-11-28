@@ -16,7 +16,7 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Text shaping, wrapping, bold/italic, system fonts | tested (basic) | Parley + fontique Android `fonts.xml` backend. Complex scripts feature not enabled. |
 | `linear-gradient`, `border-radius`, `box-shadow` | works | Seen in PoC render. |
 | Device pixel ratio | tested | CSS px → physical px. |
-| Root viewport scrolling, clamping | tested | Full-viewport repaint per scroll frame (see BENCHMARKS.md). |
+| Root viewport scrolling, clamping | tested | Scroll frames repaint only the exposed strip; fixed/sticky pages repaint fully (BENCHMARKS.md). |
 | Nested scroll containers (`overflow: scroll`) | no | Blitz supports it; not wired to touch input yet. |
 | Link activation (tap → `<a href>` → navigation) | tested | Resolved against the base URL; navigation policy is the host's. |
 | Forms, focus, text input, IME | no | |

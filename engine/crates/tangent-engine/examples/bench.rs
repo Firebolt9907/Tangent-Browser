@@ -35,6 +35,8 @@ fn main() {
     for f in fixtures {
         let html = fs::read_to_string(&f).unwrap();
         let (mut parse, mut resolve, mut paint, mut scroll, mut idle) = (vec![], vec![], vec![], vec![], vec![]);
+        // Fling-like sequence: 60 consecutive frames scrolling 24 physical px each.
+        let (mut fling_median, mut fling_total) = (vec![], vec![]);
         for _ in 0..iters {
             let t = Instant::now();
             let mut p = Page::load_html(&html, None, ViewportSize::new(w, h, s));
@@ -45,16 +47,27 @@ fn main() {
             if p.scroll_by(0.0, 200.0) {
                 scroll.push(p.render(&mut buf, (w * 4) as usize).map_or(0, |s| s.paint_us as u128));
             }
+            let mut frames = vec![];
+            for _ in 0..60 {
+                if !p.scroll_by(0.0, 24.0) { break; }
+                let t = Instant::now();
+                p.render(&mut buf, (w * 4) as usize);
+                frames.push(t.elapsed().as_micros());
+            }
+            fling_total.push(frames.iter().sum::<u128>());
+            if !frames.is_empty() { fling_median.push(median(&mut frames)); }
             // Idle frame: must be (near) free — this is the static-page energy contract.
             let t = Instant::now();
             assert!(p.render(&mut buf, (w * 4) as usize).is_none());
             idle.push(t.elapsed().as_nanos());
         }
         println!(
-            "{{\"fixture\":\"{}\",\"iters\":{iters},\"viewport\":\"{w}x{h}@{s}\",\"parse_us\":{},\"resolve_us\":{},\"paint_us\":{},\"scroll_paint_us\":{},\"idle_frame_ns\":{},\"peak_rss_kib\":{}}}",
+            "{{\"fixture\":\"{}\",\"iters\":{iters},\"viewport\":\"{w}x{h}@{s}\",\"parse_us\":{},\"resolve_us\":{},\"paint_us\":{},\"scroll_paint_us\":{},\"fling_frame_us\":{},\"fling_60_total_us\":{},\"idle_frame_ns\":{},\"peak_rss_kib\":{}}}",
             f.file_name().unwrap().to_string_lossy(),
             median(&mut parse), median(&mut resolve), median(&mut paint),
-            if scroll.is_empty() { 0 } else { median(&mut scroll) }, median(&mut idle),
+            if scroll.is_empty() { 0 } else { median(&mut scroll) },
+            if fling_median.is_empty() { 0 } else { median(&mut fling_median) },
+            median(&mut fling_total), median(&mut idle),
             peak_rss_kib().map_or("null".into(), |v| v.to_string()),
         );
     }

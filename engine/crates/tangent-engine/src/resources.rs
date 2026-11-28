@@ -57,3 +57,49 @@ impl NetProvider for LoaderNetProvider {
         self.stats.completed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
+
+/// Asynchronous subresource loading driven by the host, for network pages.
+///
+/// Requests made by the document (during parsing or style resolution) are queued here instead of
+/// being fetched; the host drains them with [`crate::Page::take_resource_requests`], fetches them
+/// however it likes (on Android: in the browser process, never in the sandboxed renderer) and hands
+/// results back with [`crate::Page::deliver_resource`]. No thread, timer or poll lives in the engine.
+#[derive(Default)]
+pub(crate) struct HostNetState {
+    next_id: std::sync::atomic::AtomicU64,
+    pending: std::sync::Mutex<std::collections::HashMap<u64, (String, Box<dyn NetHandler>)>>,
+    queued: std::sync::Mutex<Vec<(u64, String)>>,
+}
+
+pub(crate) struct HostNetProvider(pub(crate) Arc<HostNetState>);
+
+impl NetProvider for HostNetProvider {
+    fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
+        let id = self.0.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let url = request.url.to_string();
+        self.0.pending.lock().unwrap().insert(id, (url.clone(), handler));
+        self.0.queued.lock().unwrap().push((id, url));
+    }
+}
+
+impl HostNetState {
+    pub(crate) fn take_requests(&self) -> Vec<(u64, String)> {
+        std::mem::take(&mut *self.queued.lock().unwrap())
+    }
+
+    /// Returns false for an unknown/duplicate id (ignored: a renderer must not trust the host
+    /// blindly either, and a late delivery after navigation is normal).
+    pub(crate) fn deliver(&self, id: u64, result: Result<Vec<u8>, String>) -> Result<bool, String> {
+        let Some((url, handler)) = self.pending.lock().unwrap().remove(&id) else { return Ok(false) };
+        match result {
+            Ok(bytes) => {
+                handler.bytes(url, Bytes::from(bytes));
+                Ok(true)
+            }
+            Err(e) => {
+                handler.error(url.clone(), e.clone());
+                Err(format!("Failed to load {url}: {e}"))
+            }
+        }
+    }
+}

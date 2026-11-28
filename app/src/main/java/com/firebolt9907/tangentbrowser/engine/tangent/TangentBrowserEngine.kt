@@ -16,11 +16,12 @@ import com.firebolt9907.tangentbrowser.engine.api.EnginePageView
 class TangentBrowserEngine(context: Context) : BrowserEngine {
     private val appContext = context.applicationContext
     private val renderer = TangentRendererConnection.get(appContext)
+    private val fetcher by lazy { TangentFetcher(appContext) }
 
     override val kind = EngineBackendKind.TANGENT
     override val capabilities = EngineCapabilities(
         javascript = true, // V8; DOM subset per COMPATIBILITY.md
-        network = false,
+        network = true, // brokered by the browser process; no cookies/storage yet
         webExtensions = false,
         sandboxedRenderer = true, // android:isolatedProcess renderer (TangentRendererService)
         safeForSensitiveBrowsing = false,
@@ -28,7 +29,7 @@ class TangentBrowserEngine(context: Context) : BrowserEngine {
 
     val isAvailable: Boolean get() = TangentNative.isPackaged(appContext)
 
-    override fun createPage(private: Boolean): EnginePage = TangentEnginePage(appContext.assets, renderer, private)
+    override fun createPage(private: Boolean): EnginePage = TangentEnginePage(appContext.assets, renderer, fetcher, private)
 
     override fun createView(context: Context): EnginePageView = TangentPageView(context, renderer)
 

@@ -52,7 +52,12 @@ What keeps it safe *now* is scope, not sandboxing:
   packaged pages, so no third-party script reaches it. The DOM primitives are hidden from page
   script; a watchdog terminates scripts after 10 s. V8's own sandbox and pointer compression are
   currently **disabled** (rusty_v8 defaults) — must be enabled before untrusted script is allowed.
-- **No network, no storage** — so no same-origin, cookie or credential surface exists yet.
+- **Network only through the browser-process broker** (`TangentFetcher`): the renderer asks, the
+  browser decides (http/https only, no URL credentials, every redirect re-checked, size-capped) and
+  passes back a read-only fd. **No cookies, no auth headers, no storage** — requests carry no user
+  credentials, so there is no CSRF or credential-exfiltration surface yet. Known gap: a compromised
+  renderer can make the broker fetch arbitrary public *or private-network* http(s) URLs (no Private
+  Network Access checks yet), though it cannot attach credentials.
 - **Sandboxed renderer process.** The engine (parsing, V8, layout, paint) runs only in
   `TangentRendererService`, an `android:isolatedProcess` (`:tangent_renderer`): its own UID with no
   permissions, no network, no access to app data or other apps, and no binder services beyond what

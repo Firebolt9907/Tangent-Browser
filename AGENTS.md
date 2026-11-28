@@ -600,8 +600,10 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
   calls oneway except `detachSurface` (must block, bounded).
 - **Native page handles** are touched only on the renderer's `TangentEngineThread` and destroyed
   exactly once (`RendererPage` enforces this; the JNI crate's safety relies on it).
-- **Scope gate:** the Tangent engine loads only what `TangentUrlPolicy` allows (packaged assets).
-  Do not widen it, or route real tabs to it, before SECURITY.md's gates are met.
+- **Scope gate:** the Tangent engine loads only what `TangentUrlPolicy` allows (packaged assets, and
+  http(s) through the browser-process broker `TangentFetcher`). The renderer must never get network
+  access itself. Do not add cookies/credentials to brokered requests, or route real tabs to it,
+  before SECURITY.md's gates are met.
   `EngineCapabilities.safeForSensitiveBrowsing` must stay `false` until then.
 - **Never fake support.** Unsupported URLs/features are refused with a message
   (`EnginePageObserver.onLoadError`) and listed in COMPATIBILITY.md.

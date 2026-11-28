@@ -5,6 +5,11 @@ oneway interface ITangentPageClient {
     void onDocumentReady(String title);
     /** A link was activated and not cancelled by page script; the app applies its URL policy. */
     void onLinkActivated(String href);
+    /**
+     * The document needs a subresource. The app (network broker) applies its policy, fetches it
+     * and answers with ITangentRenderer.deliverResource. The renderer itself has no network.
+     */
+    void requestResource(long requestId, String url);
     /** level: 0 log/info, 1 warn, 2 error */
     void onConsole(int level, String text);
 }

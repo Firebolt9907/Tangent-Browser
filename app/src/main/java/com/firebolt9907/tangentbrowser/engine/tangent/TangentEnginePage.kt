@@ -18,6 +18,7 @@ import java.util.UUID
 internal class TangentEnginePage(
     private val assets: AssetManager,
     private val renderer: TangentRendererConnection,
+    private val fetcher: TangentFetcher,
     override val isPrivate: Boolean,
 ) : EnginePage {
     override val id: String = UUID.randomUUID().toString()
@@ -30,7 +31,9 @@ internal class TangentEnginePage(
     private val history = SessionHistory()
     private var closed = false
     /** Document currently in the renderer, re-sent if the renderer process dies. */
-    private var current: Pair<String, String?>? = null
+    private var current: Triple<String, String?, Boolean>? = null
+    /** Increments per navigation so a slow fetch cannot overwrite a newer one. */
+    private var navigationSeq = 0
 
     private val client = object : ITangentPageClient.Stub() {
         override fun onDocumentReady(title: String?) = renderer.postMain {
@@ -40,6 +43,24 @@ internal class TangentEnginePage(
         }
         override fun onLinkActivated(href: String?) = renderer.postMain {
             if (!closed && href != null) navigate(href) { history.push(href) }
+        }
+        override fun requestResource(requestId: Long, url: String?) {
+            // Broker: the renderer asks, the browser process decides and fetches.
+            val target = url.orEmpty()
+            if (!TangentUrlPolicy.isFetchable(target)) {
+                renderer.postMain { deliver(requestId, null, "Blocked by policy") }
+                return
+            }
+            fetcher.fetch(target) { result ->
+                val pfd = result.getOrNull()?.let { r ->
+                    try {
+                        android.os.ParcelFileDescriptor.open(r.file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                    } finally {
+                        r.file.delete() // the open fd keeps the data alive; nothing lingers on disk
+                    }
+                }
+                renderer.postMain { deliver(requestId, pfd, result.exceptionOrNull()?.message) }
+            }
         }
         override fun onConsole(level: Int, text: String?) {
             Log.println(when (level) { 2 -> Log.ERROR; 1 -> Log.WARN; else -> Log.INFO }, "TangentJS", text.orEmpty())
@@ -51,7 +72,7 @@ internal class TangentEnginePage(
             observers.forEach { it.onLoadError(navigationState.url, "The page renderer stopped; reloading") }
             // Android rebinds the service; re-create this page there and restore the document.
             renderer.call { it.createPage(pageId, client) }
-            current?.let { (html, base) -> renderer.call { it.loadDocument(pageId, html, base) } }
+            current?.let { (html, base, net) -> renderer.call { it.loadDocument(pageId, html, base, net) } }
         }
     }
 
@@ -93,10 +114,41 @@ internal class TangentEnginePage(
 
     fun trimMemory(level: Int) = renderer.call { it.trimMemory(level) }
 
+    private fun deliver(requestId: Long, pfd: android.os.ParcelFileDescriptor?, error: String?) {
+        if (closed) { pfd?.close(); return }
+        renderer.call { r ->
+            try { r.deliverResource(pageId, requestId, pfd, error) } finally { pfd?.close() }
+        }
+    }
+
     /** Load [url]; [commitHistory] runs only if a document will replace the current one. */
     private fun navigate(url: String, commitHistory: () -> Unit) {
         if (closed) return
+        val seq = ++navigationSeq
         when (val d = TangentUrlPolicy.decide(url)) {
+            is TangentUrlPolicy.Decision.Network -> {
+                setLoading(url)
+                fetcher.fetch(d.url) { result ->
+                    val doc = result.mapCatching { r ->
+                        try { r.file.readText(r.charset) to r.finalUrl } finally { r.file.delete() }
+                    }
+                    renderer.postMain {
+                        if (closed || seq != navigationSeq) return@postMain // superseded
+                        doc.fold(
+                            onSuccess = { (html, finalUrl) ->
+                                commitHistory()
+                                if (finalUrl != url) history.replace(finalUrl)
+                                send(html, finalUrl, hostFetched = true)
+                            },
+                            onFailure = { e ->
+                                navigationState = navigationState.copy(loading = false)
+                                observers.forEach { it.onLoadError(url, e.message ?: "Network error") }
+                                observers.forEach { it.onNavigationStateChanged(navigationState) }
+                            },
+                        )
+                    }
+                }
+            }
             // Leave the current document in place and say why — never a silent blank page.
             is TangentUrlPolicy.Decision.Refused -> observers.forEach { it.onLoadError(url, d.reason) }
             TangentUrlPolicy.Decision.Blank -> {
@@ -116,9 +168,14 @@ internal class TangentEnginePage(
         }
     }
 
-    private fun send(html: String, baseUrl: String?) {
-        current = html to baseUrl
-        renderer.call { it.loadDocument(pageId, html, baseUrl) }
+    private fun send(html: String, baseUrl: String?, hostFetched: Boolean = false) {
+        current = Triple(html, baseUrl, hostFetched)
+        renderer.call { it.loadDocument(pageId, html, baseUrl, hostFetched) }
+    }
+
+    private fun setLoading(url: String) {
+        navigationState = navigationState.copy(loading = true, progress = 10)
+        observers.forEach { it.onNavigationStateChanged(navigationState) }
     }
 
     private fun publish(title: String) {
@@ -130,7 +187,12 @@ internal class TangentEnginePage(
             canGoForward = history.canGoForward,
             loading = false,
             progress = 100,
-            security = if (url.startsWith(TangentUrlPolicy.ASSET_PREFIX)) SecurityLevel.LOCAL else SecurityLevel.UNKNOWN,
+            security = when {
+                url.startsWith(TangentUrlPolicy.ASSET_PREFIX) -> SecurityLevel.LOCAL
+                url.startsWith("https://") -> SecurityLevel.SECURE // platform TLS, fails closed
+                url.startsWith("http://") -> SecurityLevel.INSECURE
+                else -> SecurityLevel.UNKNOWN
+            },
         )
         navigationState = state
         observers.forEach { it.onNavigationStateChanged(state) }

@@ -1,0 +1,89 @@
+package com.firebolt9907.tangentbrowser.engine.tangent
+
+import android.content.Context
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.Charset
+import java.util.concurrent.Executors
+
+/**
+ * The network broker for the Tangent engine, in the browser process. The sandboxed renderer has
+ * no network access; every document and subresource it needs is fetched here, after policy checks.
+ *
+ * Uses the platform HTTP stack (HttpURLConnection → Conscrypt TLS with the system trust store, so
+ * certificate errors fail closed). Deliberately **no cookies, no auth, no storage**: requests carry
+ * no user credentials. Bodies are written to a private cache file whose fd is handed to the
+ * renderer; the file is unlinked immediately, so nothing accumulates on disk.
+ */
+internal class TangentFetcher(context: Context) {
+    private val dir = File(context.cacheDir, "tangent-net").apply { mkdirs() }
+    private val pool = Executors.newFixedThreadPool(4) { r -> Thread(r, "TangentFetch").apply { isDaemon = true } }
+
+    class Response(val file: File, val finalUrl: String, val contentType: String?, val charset: Charset)
+
+    fun fetch(url: String, onDone: (Result<Response>) -> Unit) {
+        pool.execute { onDone(runCatching { fetchBlocking(url) }) }
+    }
+
+    private fun fetchBlocking(start: String): Response {
+        var url = start
+        repeat(MAX_REDIRECTS) {
+            check(TangentUrlPolicy.isFetchable(url)) { "Blocked URL: $url" }
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false // followed manually so every hop passes the policy
+                connectTimeout = 15_000
+                readTimeout = 30_000
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/*,text/css,*/*;q=0.8")
+                useCaches = false
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: throw IOException("HTTP $code without Location")
+                    url = URL(URL(url), loc).toString()
+                    return@repeat
+                }
+                if (code !in 200..299) throw IOException("HTTP $code")
+                val len = conn.contentLengthLong
+                if (len > MAX_BYTES) throw IOException("Response too large ($len bytes)")
+                val out = File.createTempFile("res", ".bin", dir)
+                try {
+                    conn.inputStream.use { input ->
+                        out.outputStream().use { o ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > MAX_BYTES) throw IOException("Response too large")
+                                o.write(buf, 0, n)
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    out.delete(); throw e
+                }
+                val type = conn.contentType
+                return Response(out, url, type?.substringBefore(';')?.trim(), charsetOf(type))
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
+    private fun charsetOf(contentType: String?): Charset =
+        contentType?.split(';')?.map { it.trim() }?.firstOrNull { it.startsWith("charset=", ignoreCase = true) }
+            ?.substringAfter('=')?.trim('"', ' ')
+            ?.let { runCatching { Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8
+
+    companion object {
+        const val MAX_BYTES = 32L * 1024 * 1024 // matches the renderer's cap
+        const val MAX_REDIRECTS = 10
+        const val USER_AGENT = "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)"
+    }
+}

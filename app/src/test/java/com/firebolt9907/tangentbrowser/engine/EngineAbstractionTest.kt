@@ -78,9 +78,19 @@ class TangentUrlPolicyTest {
     }
 
     @Test fun unsupportedSchemesAreRefusedNotFaked() {
-        for (u in listOf("https://example.com/", "http://x", "javascript:alert(1)", "file:///data/data/x", "content://a/b")) {
+        for (u in listOf("javascript:alert(1)", "file:///data/data/x", "content://a/b", "ftp://x/y", "https://user:pw@x.test/")) {
             assertTrue(u, TangentUrlPolicy.decide(u) is Decision.Refused)
         }
+    }
+
+    @Test fun httpGoesThroughTheBroker() {
+        assertEquals(Decision.Network("https://example.com/"), TangentUrlPolicy.decide("https://example.com/"))
+        assertEquals(Decision.Network("http://x.test/a?b"), TangentUrlPolicy.decide("http://x.test/a?b"))
+        assertTrue(TangentUrlPolicy.isFetchable("https://a.test/img.png"))
+        assertFalse("no host", TangentUrlPolicy.isFetchable("https:///nohost"))
+        assertFalse("credentials in URL", TangentUrlPolicy.isFetchable("https://u:p@a.test/"))
+        assertFalse(TangentUrlPolicy.isFetchable("file:///etc/passwd"))
+        assertFalse(TangentUrlPolicy.isFetchable("not a url"))
     }
 }
 

@@ -23,13 +23,19 @@ class TangentRendererService : Service() {
     private val pages = HashMap<Int, RendererPage>() // engine thread only
 
     private val binder = object : ITangentRenderer.Stub() {
-        override fun createPage(pageId: Int, client: ITangentPageClient) = post {
-            pages.put(pageId, RendererPage(assets, client))?.destroy()
+        override fun createPage(pageId: Int, client: ITangentPageClient?) = post {
+            if (client != null) pages.put(pageId, RendererPage(assets, client))?.destroy()
         }
         override fun destroyPage(pageId: Int) = post { pages.remove(pageId)?.destroy() }
-        override fun loadDocument(pageId: Int, html: String, baseUrl: String?) = post { pages[pageId]?.load(html, baseUrl) }
-        override fun attachSurface(pageId: Int, surface: Surface, width: Int, height: Int, density: Float) = post {
-            pages[pageId]?.attachSurface(surface, width, height, density)
+        override fun loadDocument(pageId: Int, html: String?, baseUrl: String?, hostFetched: Boolean) = post {
+            pages[pageId]?.load(html.orEmpty(), baseUrl, hostFetched)
+        }
+        override fun deliverResource(pageId: Int, requestId: Long, data: android.os.ParcelFileDescriptor?, error: String?) = post {
+            val page = pages[pageId]
+            if (page != null) page.deliver(requestId, data, error) else data?.close()
+        }
+        override fun attachSurface(pageId: Int, surface: Surface?, width: Int, height: Int, density: Float) = post {
+            if (surface != null) pages[pageId]?.attachSurface(surface, width, height, density)
         }
         override fun detachSurface(pageId: Int) {
             // Synchronous: the app is about to destroy this Surface. Bounded so a wedged renderer

@@ -1,9 +1,9 @@
 package com.firebolt9907.tangentbrowser.engine.tangent
 
 /**
- * Which URLs the experimental Tangent engine will load. It has no network stack and no sandbox
- * yet (SECURITY.md), so it accepts only content packaged with the app — page JavaScript (V8)
- * therefore only ever runs code we ship. Everything
+ * Which URLs the experimental Tangent engine will load: packaged test pages, and http(s) fetched
+ * by the browser-process broker ([TangentFetcher]) — the sandboxed renderer itself has no network.
+ * Everything else is refused with a reason shown to the user. Everything
  * else is refused with a reason that is shown to the user — never silently rendered blank.
  * Pure Kotlin for JVM tests.
  */
@@ -15,6 +15,8 @@ object TangentUrlPolicy {
         /** Load the packaged asset at [assetPath] (relative to `assets/`). */
         data class Asset(val assetPath: String) : Decision
         data object Blank : Decision
+        /** Fetch through the browser-process broker ([TangentFetcher]). */
+        data class Network(val url: String) : Decision
         data class Refused(val reason: String) : Decision
     }
 
@@ -39,10 +41,19 @@ object TangentUrlPolicy {
                     else -> Decision.Asset(parts.joinToString("/"))
                 }
             }
-            u.startsWith("http://") || u.startsWith("https://") ->
-                Decision.Refused("The experimental engine has no network stack yet (see COMPATIBILITY.md)")
+            isFetchable(u) -> Decision.Network(u)
             u.startsWith("javascript:") -> Decision.Refused("JavaScript is not implemented in the experimental engine")
             else -> Decision.Refused("Unsupported URL scheme")
         }
+    }
+
+    /**
+     * Whether the broker may fetch [url] for the renderer: http(s) with a host and no embedded
+     * credentials. Every redirect hop is re-checked.
+     */
+    fun isFetchable(url: String): Boolean {
+        val u = runCatching { java.net.URI(url.trim()) }.getOrNull() ?: return false
+        val scheme = u.scheme?.lowercase() ?: return false
+        return (scheme == "https" || scheme == "http") && !u.host.isNullOrEmpty() && u.rawUserInfo == null
     }
 }

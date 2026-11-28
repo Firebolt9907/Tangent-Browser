@@ -38,6 +38,7 @@ class EnginePreviewActivity : ComponentActivity() {
     private var page: EnginePage? = null
     private var pageView: EnginePageView? = null
     private lateinit var titleView: TextView
+    private var addressView: android.widget.EditText? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -68,7 +69,7 @@ class EnginePreviewActivity : ComponentActivity() {
         }
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(TextView(this).apply {
-            text = "Experimental engine: built-in test pages only. No network, no sandbox."
+            text = "Experimental engine: sandboxed renderer, no cookies or storage. Not for sensitive browsing."
             textSize = 12f
             setTextColor(Color.DKGRAY)
             setBackgroundColor(Color.rgb(0xff, 0xf4, 0xd6))
@@ -92,12 +93,31 @@ class EnginePreviewActivity : ComponentActivity() {
 
         val p = engine.createPage(private = true)
         val v = engine.createView(this)
+        val address = android.widget.EditText(this).apply {
+            hint = "Search or enter address"
+            textSize = 15f
+            setSingleLine()
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_GO
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setPadding(40, 20, 40, 20)
+            setOnEditorActionListener { tv, _, _ ->
+                // Single normalisation path (AGENTS.md invariant #9).
+                p.load(com.firebolt9907.tangentbrowser.state.normalizeUrl(tv.text.toString()))
+                clearFocus()
+                (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                    .hideSoftInputFromWindow(windowToken, 0)
+                true
+            }
+        }
+        addressView = address
+        root.addView(address, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(v.view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
         v.attach(p)
         p.addObserver(object : EnginePageObserver {
             override fun onNavigationStateChanged(state: NavigationState) {
-                titleView.text = state.title.ifEmpty { state.url }
+                titleView.text = if (state.loading) "Loading…" else state.title.ifEmpty { state.url }
+                addressView?.takeUnless { it.hasFocus() }?.setText(state.url)
             }
             override fun onLoadError(url: String, message: String) {
                 Toast.makeText(this@EnginePreviewActivity, message, Toast.LENGTH_LONG).show()

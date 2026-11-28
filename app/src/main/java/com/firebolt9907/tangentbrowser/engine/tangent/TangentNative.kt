@@ -30,7 +30,12 @@ internal object TangentNative {
     /** [assets] resolves subresources (images, stylesheets) within the packaged test pages. */
     @JvmStatic external fun nativeCreate(
         html: String, baseUrl: String?, width: Int, height: Int, scale: Float, assets: android.content.res.AssetManager?,
+        hostFetched: Boolean,
     ): Long
+    /** Queued subresource requests: lines of "id\turl", or null. */
+    @JvmStatic external fun nativeTakeResourceRequests(handle: Long): String?
+    /** Deliver a brokered body: [fd] ownership passes to native (or -1 with [error]). */
+    @JvmStatic external fun nativeDeliverResource(handle: Long, id: Long, fd: Int, error: String?)
     @JvmStatic external fun nativeDestroy(handle: Long)
     @JvmStatic external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)
     @JvmStatic external fun nativeScrollBy(handle: Long, dx: Float, dy: Float): Boolean

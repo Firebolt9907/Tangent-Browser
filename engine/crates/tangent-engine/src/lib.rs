@@ -90,6 +90,7 @@ pub struct Page {
     scroll_remainder: (f32, f32),
     console: Vec<(String, String)>,
     load_stats: Option<std::sync::Arc<resources::LoadStats>>,
+    host_net: Option<std::sync::Arc<resources::HostNetState>>,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -125,6 +126,49 @@ impl Page {
             load_stats = Some(stats);
             std::sync::Arc::new(p) as std::sync::Arc<dyn blitz_traits::net::NetProvider>
         });
+        let mut page = Self::build(html, base_url, viewport, net_provider);
+        page.load_stats = load_stats;
+        page.drain_load_errors();
+        #[cfg(feature = "js")]
+        page.start_scripts();
+        page
+    }
+
+    /// Load a document whose subresources the **host** fetches asynchronously: drain requests
+    /// with [`take_resource_requests`](Self::take_resource_requests) (after load and after every
+    /// frame) and answer with [`deliver_resource`](Self::deliver_resource).
+    pub fn load_html_host_fetched(html: &str, base_url: Option<&str>, viewport: ViewportSize) -> Self {
+        let state = std::sync::Arc::new(resources::HostNetState::default());
+        let provider = std::sync::Arc::new(resources::HostNetProvider(state.clone()));
+        let mut page = Self::build(html, base_url, viewport, Some(provider));
+        page.host_net = Some(state);
+        #[cfg(feature = "js")]
+        page.start_scripts();
+        page
+    }
+
+    /// Subresource requests made since the last call, as `(request id, absolute URL)`.
+    pub fn take_resource_requests(&mut self) -> Vec<(u64, String)> {
+        self.host_net.as_ref().map(|n| n.take_requests()).unwrap_or_default()
+    }
+
+    /// Answer a request from [`take_resource_requests`](Self::take_resource_requests). Records
+    /// style/layout damage when the document consumed it; unknown ids are ignored.
+    pub fn deliver_resource(&mut self, id: u64, result: Result<Vec<u8>, String>) {
+        let Some(net) = self.host_net.clone() else { return };
+        match net.deliver(id, result) {
+            Ok(true) => self.damage |= Damage::STYLE | Damage::LAYOUT,
+            Ok(false) => {}
+            Err(msg) => self.console.push(("warn".to_owned(), msg)),
+        }
+    }
+
+    fn build(
+        html: &str,
+        base_url: Option<&str>,
+        viewport: ViewportSize,
+        net_provider: Option<std::sync::Arc<dyn blitz_traits::net::NetProvider>>,
+    ) -> Self {
         let config = DocumentConfig {
             net_provider,
             viewport: Some(blitz_viewport(viewport)),
@@ -134,8 +178,7 @@ impl Page {
             ..Default::default()
         };
         let doc = Rc::new(RefCell::new(HtmlDocument::from_html(html, config)));
-        #[allow(unused_mut)]
-        let mut page = Self {
+        Self {
             #[cfg(feature = "js")]
             script: None,
             doc,
@@ -149,12 +192,8 @@ impl Page {
             scroll_remainder: (0.0, 0.0),
             console: Vec::new(),
             load_stats: None,
-        };
-        page.load_stats = load_stats;
-        page.drain_load_errors();
-        #[cfg(feature = "js")]
-        page.start_scripts();
-        page
+            host_net: None,
+        }
     }
 
     pub fn viewport(&self) -> ViewportSize {

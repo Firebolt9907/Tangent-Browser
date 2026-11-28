@@ -31,6 +31,12 @@ internal class RendererPage(
     private var lifecycle = PageLifecycle.FOREGROUND
     private var lastHtml: String? = null
     private var lastBase: String? = null
+    private var hostFetched = false
+    /**
+     * Bumped per native document. Request ids sent to the app carry it in their high 32 bits, so a
+     * late response for a previous document can never be delivered into the current one.
+     */
+    private var generation = 0L
     private var frameScheduled = false
     private var surfaceBroken = false
     private val fling = FlingAnimator()
@@ -38,9 +44,9 @@ internal class RendererPage(
     private val frameCallback = Choreographer.FrameCallback { doFrame(it) }
     private val timerRunnable = Runnable { runTimers() }
 
-    fun load(html: String, baseUrl: String?) {
+    fun load(html: String, baseUrl: String?, hostFetched: Boolean) {
         destroyNative()
-        lastHtml = html; lastBase = baseUrl
+        lastHtml = html; lastBase = baseUrl; this.hostFetched = hostFetched
         createNative()
         client.safely { onDocumentReady(TangentNative.nativeTitle(handle).orEmpty()) }
         afterScript() // inline scripts ran during nativeCreate
@@ -107,7 +113,31 @@ internal class RendererPage(
     // ---- internals ----
 
     private fun createNative() {
-        handle = TangentNative.nativeCreate(lastHtml.orEmpty(), lastBase, width, height, scale, assets)
+        generation++
+        handle = TangentNative.nativeCreate(lastHtml.orEmpty(), lastBase, width, height, scale, assets, hostFetched)
+        drainRequests()
+    }
+
+    /** Forward queued subresource requests to the app's network broker. Event-driven: called after
+     *  load, frames, script and deliveries — the only points at which new requests can appear. */
+    private fun drainRequests() {
+        if (handle == 0L || !hostFetched) return
+        val lines = TangentNative.nativeTakeResourceRequests(handle) ?: return
+        for (line in lines.lineSequence()) {
+            val id = line.substringBefore('\t').toLongOrNull() ?: continue
+            val url = line.substringAfter('\t')
+            client.safely { requestResource((generation shl 32) or id, url) }
+        }
+    }
+
+    fun deliver(requestId: Long, data: android.os.ParcelFileDescriptor?, error: String?) {
+        if (handle == 0L || (requestId ushr 32) != generation) {
+            data?.close() // a response for a document that is gone
+            return
+        }
+        val fd = data?.detachFd() ?: -1 // ownership passes to native, which closes it
+        TangentNative.nativeDeliverResource(handle, requestId and 0xffffffffL, fd, error ?: "failed")
+        afterScript()
     }
 
     private fun destroyNative() {
@@ -145,6 +175,7 @@ internal class RendererPage(
             fling.cancel()
             return
         }
+        drainRequests() // style resolution in this frame may have discovered new resources
         if (fling.isActive || TangentNative.nativeNeedsFrame(handle)) scheduleFrame()
     }
 
@@ -161,6 +192,7 @@ internal class RendererPage(
             val level = when (line.substringBefore('\t')) { "error" -> 2; "warn" -> 1; else -> 0 }
             client.safely { onConsole(level, line.substringAfter('\t')) }
         }
+        drainRequests()
         if (TangentNative.nativeNeedsFrame(handle)) {
             surfaceBroken = false
             scheduleFrame()

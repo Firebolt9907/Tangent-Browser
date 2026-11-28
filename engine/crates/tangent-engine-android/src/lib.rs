@@ -47,12 +47,76 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     height: jint,
     scale: jfloat,
     assets: JObject,
+    host_fetched: jboolean,
 ) -> jlong {
     let html = opt_string(&mut env, &html).unwrap_or_default();
     let base = opt_string(&mut env, &base_url);
     let vp = ViewportSize::new(width.max(1) as u32, height.max(1) as u32, scale);
-    let loader = asset_loader::new(&mut env, &assets);
-    Box::into_raw(Box::new(Page::load_html_with(&html, base.as_deref(), vp, loader))) as jlong
+    let page = if host_fetched != JNI_FALSE {
+        // Network page: subresources are brokered by the browser process (take/deliver below).
+        Page::load_html_host_fetched(&html, base.as_deref(), vp)
+    } else {
+        let loader = asset_loader::new(&mut env, &assets);
+        Page::load_html_with(&html, base.as_deref(), vp, loader)
+    };
+    Box::into_raw(Box::new(page)) as jlong
+}
+
+/// Queued subresource requests as lines of `id\turl`, or null when none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeTakeResourceRequests(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let reqs = unsafe { page(handle) }.take_resource_requests();
+    if reqs.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let lines = reqs.iter().map(|(id, url)| format!("{id}\t{url}")).collect::<Vec<_>>().join("\n");
+    new_jstring(&mut env, Some(lines))
+}
+
+/// Deliver a brokered resource. `fd` is a readable file descriptor whose ownership passes to us
+/// (closed after reading), or -1 together with `error`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeDeliverResource(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    id: jlong,
+    fd: jint,
+    error: JString,
+) {
+    let result = if fd >= 0 {
+        read_owned_fd(fd)
+    } else {
+        Err(opt_string(&mut env, &error).unwrap_or_else(|| "failed".into()))
+    };
+    unsafe { page(handle) }.deliver_resource(id as u64, result);
+}
+
+/// Hard cap on a single brokered resource (the broker enforces it too).
+pub const MAX_RESOURCE_BYTES: u64 = 32 * 1024 * 1024;
+
+#[cfg(unix)]
+fn read_owned_fd(fd: jint) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::fd::FromRawFd;
+    // SAFETY: the caller transferred ownership of `fd` (ParcelFileDescriptor.detachFd()); it is
+    // closed when `file` drops and never used again on the Kotlin side.
+    let file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let mut buf = Vec::new();
+    file.take(MAX_RESOURCE_BYTES + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_RESOURCE_BYTES {
+        return Err("resource too large".into());
+    }
+    Ok(buf)
+}
+
+#[cfg(not(unix))]
+fn read_owned_fd(_fd: jint) -> Result<Vec<u8>, String> {
+    Err("unsupported".into())
 }
 
 /// Packaged-asset loader for subresources. Mirrors `TangentUrlPolicy`: only

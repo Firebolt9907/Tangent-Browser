@@ -52,6 +52,17 @@ Two changes, both in `tangent-engine`:
 Remaining per-frame cost is dominated by copying the retained frame into the window buffer
 (~10 MB at 1080×2400); zero-copy buffer submission is ROADMAP M2 item 3.
 
+## Functional tests on an emulator (implemented, passing)
+
+`tools/emulator/setup.sh` boots a headless x86_64 Android 15 ATD emulator and installs an
+`-PtangentAbis=x86_64` build; `tools/emulator/functional_test.sh` drives real input through Android
+(redirect to the Tangent browser, title over JNI, link tap → navigation, network link refused, back,
+fling scroll, no crashes, Switch to Gecko). 9/9 pass as of 2026-11-28.
+
+In the cloud container there is no KVM, so the emulator runs in software (TCG): boot ~6 min,
+cold activity display ~36 s. **These timings say nothing about real performance** and must never be
+used in comparisons — the device protocol below is the only valid source of performance numbers.
+
 ## Device protocol (implemented, not yet executed)
 
 `tools/engine-bench/device_bench.sh [iterations]`:

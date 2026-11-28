@@ -22,6 +22,12 @@ if (firebaseConfigured) {
     apply(plugin = "com.google.gms.google-services")
 }
 
+// ABIs to package: arm64 by default, both with -PsingleAbi=false, or an explicit list via
+// -PtangentAbis=x86_64 (the software emulator used for functional tests is x86_64).
+val tangentAbis: List<String> = (project.findProperty("tangentAbis") as String?)
+    ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+    ?: if (project.findProperty("singleAbi") != "false") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
+
 // --- Release/distribution inputs (Obtainium) -------------------------------------------------
 // Tagged CI builds inject the version from the git tag and sign with a real upload keystore; a
 // plain local build keeps the dev version and the debug-keystore signing config. See
@@ -63,8 +69,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            if (project.findProperty("singleAbi") != "false") {
-                abiFilters += listOf("arm64-v8a")
+            // -PtangentAbis=x86_64 (comma-separated) overrides, e.g. for the x86_64 test emulator.
+            // singleAbi=false without tangentAbis keeps the original "no filter" (all ABIs) behaviour.
+            if (project.findProperty("tangentAbis") != null || project.findProperty("singleAbi") != "false") {
+                abiFilters += tangentAbis
             }
         }
     }
@@ -417,7 +425,7 @@ val buildTangentEngine by tasks.registering {
     description = "Cross-compile engine/crates/tangent-engine-android with cargo-ndk."
     val engineDir = rootProject.layout.projectDirectory.dir("engine").asFile
     val outDir = tangentEngineJniLibs.get().asFile
-    val abis = if (project.findProperty("singleAbi") != "false") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
+    val abis = tangentAbis
     val sdkDir = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
         ?: rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
             ?.firstOrNull { it.startsWith("sdk.dir=") }?.substringAfter("=")

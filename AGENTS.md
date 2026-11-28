@@ -610,6 +610,8 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
   warning without Rust (the APK then lacks the engine; the browser is unaffected).
   `-PtangentEngine=false` skips it. Engine tests: `cd engine && cargo test && tools/jni-smoke/run.sh`.
 - Report performance claims only per BENCHMARKS.md's principles (equal work, recorded controls).
+  Emulator runs (`tools/emulator/`) are for functional checks only — never cite their timings.
+- Emulator/device builds pick ABIs with `-PtangentAbis=x86_64` (default arm64-v8a).
 
 ## Testing
 

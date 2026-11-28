@@ -12,7 +12,12 @@ plugins {
 // push stays inactive and FirefoxSyncController falls back to its foreground polling loop. Drop a
 // Firebase config for applicationId "com.firebolt9907.tangentbrowser" into app/google-services.json
 // to activate push. See AGENTS.md / IMPLEMENTATION.md.
-val firebaseConfigured = file("google-services.json").exists()
+// This branch installs as a separate app (TANGENT_APPLICATION_ID below), so a google-services.json
+// made for the original ID must not activate the plugin — its processGoogleServices task would fail.
+val tangentApplicationId = "com.firebolt9907.tangentbrowser.engine"
+val firebaseConfigured = file("google-services.json").let {
+    it.exists() && it.readText().contains("\"package_name\": \"$tangentApplicationId\"")
+}
 if (firebaseConfigured) {
     apply(plugin = "com.google.gms.google-services")
 }
@@ -47,7 +52,9 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.firebolt9907.tangentbrowser"
+        // Distinct from the original "com.firebolt9907.tangentbrowser" so this engine build installs
+        // side by side with it. The Kotlin package / namespace is unchanged.
+        applicationId = tangentApplicationId
         minSdk = 26
         targetSdk = 36
         versionCode = tangentVersionCode

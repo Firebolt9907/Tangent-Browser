@@ -3,6 +3,13 @@
 Non-obvious invariants anyone (human or AI) changing this code MUST respect to avoid regressions.
 Full rationale: `IMPLEMENTATION.md`. Read after `README.md` / `ARCHITECTURE.md`.
 
+> **Application ID (engine branch):** this branch builds `com.firebolt9907.tangentbrowser.engine`
+> (label "Tangent Engine") so it installs alongside the original `com.firebolt9907.tangentbrowser`.
+> The Kotlin package/namespace is unchanged. Use `BuildConfig.APPLICATION_ID`, never a hard-coded
+> ID string; manifest/xml references use `${applicationId}` (shortcuts.xml cannot, keep it in sync).
+> Passkey providers' trusted-browser allowlists and Firebase configs are keyed by ID, so they don't
+> carry over from the original install.
+>
 > **Naming:** app is *Tangent Browser*, and code matches — package
 > `com.firebolt9907.tangentbrowser`, classes (`TangentRoot`, `TangentApplication`), and files
 > (`tangent_tabs.json`). (The project was formerly named *Lumina*, then *Expedition*; the
@@ -611,8 +618,9 @@ Unit tests: `app/src/test/` (JVM via `./gradlew :app:test` if no Android framewo
 `app/src/test/java/com/firebolt9907/tangentbrowser/UrlNormalizationTest.kt`.
 
 Instrumentation MUST target the isolated `uiTest` build (`:app:connectedUiTestAndroidTest`),
-whose application ID is `com.firebolt9907.tangentbrowser.uitest`. Never run device-test install,
-uninstall or cleanup against `com.firebolt9907.tangentbrowser`: that is the user's browser and data.
+whose application ID is `com.firebolt9907.tangentbrowser.engine.uitest`. Never run device-test
+install, uninstall or cleanup against `com.firebolt9907.tangentbrowser` (the user's original browser)
+or `com.firebolt9907.tangentbrowser.engine` (this branch's side-by-side build): both hold user data.
 The `src/uiTest/AndroidManifest.xml` minimal host deliberately excludes browser/Firebase startup.
 Do not run concurrent instrumentation commands against the same device/test package; installing
 or cleaning up one run can kill another. Coordinate device verification before starting it.

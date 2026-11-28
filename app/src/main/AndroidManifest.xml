@@ -114,7 +114,7 @@
         <activity
             android:name=".CustomTabActivity"
             android:exported="true"
-            android:taskAffinity="com.firebolt9907.tangentbrowser.customtab"
+            android:taskAffinity="${applicationId}.customtab"
             android:launchMode="singleTask"
             android:autoRemoveFromRecents="true"
             android:supportsPictureInPicture="true"

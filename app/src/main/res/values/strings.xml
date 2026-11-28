@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Tangent Browser</string>
+    <string name="app_name">Tangent Engine</string>
     <string name="keep_alive_channel_name">Background activity</string>
     <string name="keep_alive_channel_description">Keeps Tangent running so your tabs aren\'t closed when memory is low.</string>
     <string name="keep_alive_notification_title">Tangent is running</string>

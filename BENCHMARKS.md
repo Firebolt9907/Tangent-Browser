@@ -52,6 +52,16 @@ Two changes, both in `tangent-engine`:
 Remaining per-frame cost is dominated by copying the retained frame into the window buffer
 (~10 MB at 1080×2400); zero-copy buffer submission is ROADMAP M2 item 3.
 
+### Rejected: vello_cpu glyph caching — 2026-11-28, same host, quiet CPU, 10 iterations ×2
+
+| Fixture | full paint off → on | scroll frame off → on | peak RSS off → on |
+|---|---|---|---|
+| `poc.html` | 10.9–11.4 → 43.6–53.0 ms | 1.4 → 1.7–1.8 ms | 41 → 107 MiB |
+| `text-heavy.html` | 8.2–8.4 → 47.0–48.9 ms | 1.8 → 41–44 ms | 50 → 182 MiB |
+
+Glyph atlas caching (experimental upstream) is far worse on both time and memory here; it stays
+off. Re-test when vello's atlas matures.
+
 ## Functional tests on an emulator (implemented, passing)
 
 `tools/emulator/setup.sh` boots a headless x86_64 Android 15 ATD emulator and installs an

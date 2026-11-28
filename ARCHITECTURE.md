@@ -134,3 +134,30 @@ Captures go through `EngineView.captureThumbnail`, then into `TabSnapshotCache` 
 - **Want to add a new tab repository operation?** `state/TabRepository.kt` interface, then `GeckoTabRepository.kt` + `MockTabRepository.kt`.
 - **Want to add a new per-site preference?** `state/SitePreferencesStore.kt` + `ui/chrome/AaSheet.kt`.
 - **Want to change add-on install behavior?** `addons/AddonController.kt`.
+
+## Engine migration (experimental)
+
+Tangent is growing an independent engine alongside GeckoView. Nothing above changes: the
+production browser still runs entirely on GeckoView via mozilla-components.
+
+```
+             existing UI (TangentRoot, ContentHost …)        EnginePreviewActivity
+                     │ mozilla-components                          │
+                     ▼                                             ▼
+        ┌────────────────────────────── engine/api ───────────────────────────────┐
+        │ BrowserEngine · EnginePage · EnginePageView · PageLifecycle · Capabilities│  no Gecko types
+        └─────────────┬──────────────────────────────────────────┬─────────────────┘
+             engine/gecko (adapter over                engine/tangent (Kotlin)
+             concept-engine → GeckoView)               TangentEnginePage · TangentPageView
+                                                       one "TangentEngine" Looper thread
+                                                                  │ JNI (libtangent_engine.so)
+                                                       engine/crates/tangent-engine (Rust)
+                                                       html5ever → Stylo → Taffy/Parley → vello_cpu
+```
+
+- **Frames are event-driven.** Every mutation records damage; the SurfaceView's Choreographer
+  callback is posted on the engine thread only while there is damage or an active fling.
+- **Surfaces.** The engine draws into its own `SurfaceView` layer (composited by SurfaceFlinger),
+  not through the Compose/RenderThread pipeline; GPUI or Compose chrome sits in separate layers.
+- **Status, decisions, gaps:** `ROADMAP.md`, `engine/DECISIONS.md`, `COMPATIBILITY.md`,
+  `SECURITY.md` (experimental engine section), `BENCHMARKS.md`.

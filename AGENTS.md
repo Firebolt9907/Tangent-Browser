@@ -36,6 +36,7 @@ app/src/main/java/com/firebolt9907/tangentbrowser/
   (element zap: ui/content/ElementZap.kt + state/ZappedElementsStore.kt — see invariant #19)
   (SSO chains: state/SsoFlow.kt + state/SsoFilteringHistoryDelegate.kt — see invariant #21)
   (blob: files: state/BlobFiles.kt + ui/content/BlobCapture.kt — see invariant #22)
+  (independent engine: engine/{api,tangent,gecko} + ../engine/ Rust workspace — see "Independent engine")
     theme/        # Material 3 colors/type
   TangentRoot.kt        # ~3000-line main composable — most gesture orchestration lives here
   TangentBrowserActivity.kt # shared activity base (lifecycle, ActivityDelegate, downloads)
@@ -570,6 +571,33 @@ page-world `navigator.credentials` shim (see #12), #17
 editing the generated `assets/extensions/reader/extractor.js` instead of `extension/src`, #19
 `preventDefault` in the zap picker / hiding from the picker instead of the stylesheet,
 #21 gating the credential detectors off on auth hops / trying to skip or renew an SSO chain).
+
+## Independent engine (experimental) — rules
+
+`engine/` (Rust) + `app/.../engine/{api,tangent,gecko}` + `EnginePreviewActivity`. Read
+`engine/README.md` and `engine/DECISIONS.md` first; status lives in `ROADMAP.md`.
+
+- **`engine/api` must never import GeckoView or mozilla-components types.** Backends adapt in their
+  own package. Changing an `engine/api` signature is a shared-interface change: update both
+  backends and the docs in the same commit.
+- **`tangent-engine` (core crate) stays platform-free** — no JNI/Android/UI deps; those go in a
+  binding crate. Zero `unsafe` there; new FFI `unsafe` needs a `SAFETY:` note and a DECISIONS D8 entry.
+- **Energy contract:** every engine mutation records damage, `Page::render` is a no-op without
+  damage, and `TangentPageView` posts Choreographer callbacks only while there is damage or a fling.
+  No timers or polling in the engine. Pinned by `idle_when_nothing_changed` and `FlingAnimatorTest`.
+- **Native page handles** are touched only on `TangentEngineThread` and destroyed exactly once
+  (`TangentEnginePage` enforces this; the JNI crate's safety relies on it).
+- **Scope gate:** the Tangent engine loads only what `TangentUrlPolicy` allows (packaged assets).
+  Do not widen it, or route real tabs to it, before SECURITY.md's gates are met.
+  `EngineCapabilities.safeForSensitiveBrowsing` must stay `false` until then.
+- **Never fake support.** Unsupported URLs/features are refused with a message
+  (`EnginePageObserver.onLoadError`) and listed in COMPATIBILITY.md.
+- `GeckoBrowserEngine.createView` creates an EngineView: never call it in an activity that already
+  hosts `ContentHost` (invariant #1).
+- **Build:** `:app:buildTangentEngine` runs `cargo ndk` before native-lib merging and degrades to a
+  warning without Rust (the APK then lacks the engine; the browser is unaffected).
+  `-PtangentEngine=false` skips it. Engine tests: `cd engine && cargo test && tools/jni-smoke/run.sh`.
+- Report performance claims only per BENCHMARKS.md's principles (equal work, recorded controls).
 
 ## Testing
 

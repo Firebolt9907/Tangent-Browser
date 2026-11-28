@@ -37,12 +37,16 @@ internal object TangentNative {
     @JvmStatic external fun nativeTitle(handle: Long): String?
     @JvmStatic external fun nativeNeedsFrame(handle: Long): Boolean
     @JvmStatic external fun nativeTrimMemory(handle: Long)
+    @JvmStatic external fun nativeInvalidate(handle: Long)
 
     /** Ms until the next script timer is due, or -1 when none is pending. */
     @JvmStatic external fun nativeNextTimerMs(handle: Long): Double
     @JvmStatic external fun nativeRunTimers(handle: Long)
     /** Console output since last call: lines of "level\ttext", or null. */
     @JvmStatic external fun nativeTakeConsole(handle: Long): String?
+
+    /** Render into a direct (shared-memory) buffer: µs of work, -1 if nothing to draw, -2 bad buffer. */
+    @JvmStatic external fun nativeRenderToBuffer(handle: Long, buffer: java.nio.ByteBuffer): Long
 
     /** Microseconds of engine work, `-1` if nothing needed drawing, `-2` on a surface error. */
     @JvmStatic external fun nativeRenderToSurface(handle: Long, surface: Surface): Long

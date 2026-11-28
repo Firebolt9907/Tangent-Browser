@@ -275,6 +275,15 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeInvalidate(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    unsafe { page(handle) }.invalidate();
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeTrimMemory(
     _env: JNIEnv,
     _class: JClass,

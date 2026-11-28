@@ -3,7 +3,6 @@ package com.firebolt9907.tangentbrowser.engine.tangent.renderer
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
-import android.view.Surface
 import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
 import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient
 import com.firebolt9907.tangentbrowser.engine.tangent.ITangentRenderer
@@ -34,14 +33,15 @@ class TangentRendererService : Service() {
             val page = pages[pageId]
             if (page != null) page.deliver(requestId, data, error) else data?.close()
         }
-        override fun attachSurface(pageId: Int, surface: Surface?, width: Int, height: Int, density: Float) = post {
-            if (surface != null) pages[pageId]?.attachSurface(surface, width, height, density)
+        override fun attachFrameBuffer(pageId: Int, frame: android.os.SharedMemory?, width: Int, height: Int, density: Float) = post {
+            val page = pages[pageId]
+            if (frame != null && page != null) page.attachFrameBuffer(frame, width, height, density) else frame?.close()
         }
-        override fun detachSurface(pageId: Int) {
-            // Synchronous: the app is about to destroy this Surface. Bounded so a wedged renderer
+        override fun detachFrameBuffer(pageId: Int) {
+            // Synchronous: the browser is about to release this memory. Bounded so a wedged renderer
             // cannot hang the browser's UI thread.
             val latch = CountDownLatch(1)
-            TangentEngineThread.post { pages[pageId]?.detachSurface(); latch.countDown() }
+            TangentEngineThread.post { pages[pageId]?.detachFrameBuffer(); latch.countDown() }
             latch.await(500, TimeUnit.MILLISECONDS)
         }
         override fun frame(pageId: Int, frameTimeNanos: Long) = post { pages[pageId]?.doFrame(frameTimeNanos) }

@@ -12,9 +12,10 @@ import com.firebolt9907.tangentbrowser.engine.api.EnginePageView
 import kotlin.math.abs
 
 /**
- * App-process view for a Tangent page. It owns only the [SurfaceView] and touch handling: the
- * Surface is handed to the sandboxed renderer process, which draws into it directly (no pixel
- * copies cross the process boundary), and gestures are forwarded as oneway binder calls.
+ * App-process view for a Tangent page. It owns the [SurfaceView], vsync and touch handling. The
+ * sandboxed renderer draws into a shared-memory frame (an isolated process may not use Surface
+ * buffers); this view copies each finished frame to the Surface with [TangentBlit]. One frame is
+ * in flight at most, so the renderer never overwrites a frame before it reaches the screen.
  */
 @SuppressLint("ViewConstructor")
 internal class TangentPageView(
@@ -26,11 +27,40 @@ internal class TangentPageView(
     private var page: TangentEnginePage? = null
     private var surfaceSize: Pair<Int, Int>? = null
 
+    // Frame hand-over (main thread): the renderer draws into [frame]; we copy it to the Surface.
+    private var frame: android.os.SharedMemory? = null
+    private var frameView: java.nio.ByteBuffer? = null
+    private var frameW = 0
+    private var frameH = 0
+    /** A frame() was sent and its frameDone has not arrived: never let the renderer overwrite a
+     *  buffer we have not copied yet. */
+    private var inFlight = false
+    private var vsyncPosted = false
+    private var wantFrame = false
+    private val vsync = android.view.Choreographer.FrameCallback { t -> onVsync(t) }
+
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var velocityTracker: VelocityTracker? = null
     private var downY = 0f
     private var lastY = 0f
     private var dragging = false
+
+    private val sink = object : TangentEnginePage.FrameSink {
+        override fun onFrameRequested() {
+            wantFrame = true
+            postVsync()
+        }
+
+        override fun onFrameDone(drawn: Boolean) {
+            inFlight = false
+            val buf = frameView
+            if (drawn && buf != null && holder.surface.isValid) {
+                val r = TangentBlit.nativeBlit(holder.surface, buf, frameW, frameH)
+                if (r != 0) android.util.Log.w("TangentPageView", "blit failed: $r")
+            }
+            if (wantFrame) postVsync()
+        }
+    }
 
     init {
         holder.addCallback(this)
@@ -39,11 +69,13 @@ internal class TangentPageView(
     override fun attach(page: EnginePage) {
         require(page is TangentEnginePage) { "Tangent view can only render Tangent pages" }
         this.page = page
-        surfaceSize?.let { (w, h) -> sendSurface(page, w, h) }
+        page.frameSink = sink
+        surfaceSize?.let { (w, h) -> sendFrameBuffer(page, w, h) }
     }
 
     override fun detach() {
-        page?.let { p -> renderer.callIfConnected { it.detachSurface(p.pageId) } }
+        page?.let { releaseFrameBuffer(it) }
+        page?.frameSink = null
         page = null
     }
 
@@ -51,19 +83,50 @@ internal class TangentPageView(
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
         surfaceSize = w to h
-        page?.let { sendSurface(it, w, h) }
+        page?.let { sendFrameBuffer(it, w, h) }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceSize = null
-        // Synchronous (bounded) in the renderer: it must stop drawing before this returns.
-        page?.let { p -> renderer.callIfConnected { it.detachSurface(p.pageId) } }
+        page?.let { releaseFrameBuffer(it) }
     }
 
-    private fun sendSurface(p: TangentEnginePage, w: Int, h: Int) {
-        val s = holder.surface
+    private fun sendFrameBuffer(p: TangentEnginePage, w: Int, h: Int) {
+        releaseFrameBuffer(p)
+        val shm = android.os.SharedMemory.create("tangent-frame", w * h * 4)
+        frame = shm
+        frameView = shm.mapReadOnly()
+        frameW = w; frameH = h
         val density = resources.displayMetrics.density
-        renderer.call { it.attachSurface(p.pageId, s, w, h, density) }
+        // Binder dups the fd for the renderer; we keep ours for reading.
+        renderer.call { it.attachFrameBuffer(p.pageId, shm, w, h, density) }
+    }
+
+    private fun releaseFrameBuffer(p: TangentEnginePage) {
+        if (frame == null) return
+        // Synchronous (bounded) in the renderer: it must stop writing before we unmap.
+        renderer.callIfConnected { it.detachFrameBuffer(p.pageId) }
+        frameView?.let { android.os.SharedMemory.unmap(it) }
+        frameView = null
+        frame?.close()
+        frame = null
+        inFlight = false
+    }
+
+    private fun postVsync() {
+        if (vsyncPosted) return
+        vsyncPosted = true
+        android.view.Choreographer.getInstance().postFrameCallback(vsync)
+    }
+
+    private fun onVsync(frameTimeNanos: Long) {
+        vsyncPosted = false
+        val p = page ?: return
+        if (frame == null || !wantFrame) return
+        if (inFlight) { postVsync(); return } // previous frame not copied yet
+        wantFrame = false
+        inFlight = true
+        renderer.call { it.frame(p.pageId, frameTimeNanos) }
     }
 
     @SuppressLint("ClickableViewAccessibility")

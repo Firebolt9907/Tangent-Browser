@@ -1,7 +1,7 @@
 package com.firebolt9907.tangentbrowser.engine.tangent;
 
 import android.os.ParcelFileDescriptor;
-import android.view.Surface;
+import android.os.SharedMemory;
 import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient;
 
 /**
@@ -23,8 +23,14 @@ interface ITangentRenderer {
     oneway void loadDocument(int pageId, String html, String baseUrl, boolean hostFetched);
     /** Answer requestResource: a read-only fd with the body, or null data plus an error. */
     oneway void deliverResource(int pageId, long requestId, in ParcelFileDescriptor data, String error);
-    oneway void attachSurface(int pageId, in Surface surface, int width, int height, float density);
-    void detachSurface(int pageId);
+    /**
+     * The page's frame: width*height*4 bytes of shared memory the renderer draws RGBA into. An
+     * isolated process may not use Surface/gralloc buffers (SELinux), so the browser process
+     * copies finished frames to the screen (Chrome's software-compositing split).
+     */
+    oneway void attachFrameBuffer(int pageId, in SharedMemory frame, int width, int height, float density);
+    /** Synchronous: the renderer must stop writing before the browser releases the memory. */
+    void detachFrameBuffer(int pageId);
     /**
      * Vsync from the browser process, sent only after the page asked via requestFrame. Isolated
      * processes cannot open a display event connection, so they cannot use Choreographer.

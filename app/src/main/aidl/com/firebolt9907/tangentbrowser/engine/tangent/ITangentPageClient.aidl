@@ -5,6 +5,8 @@ oneway interface ITangentPageClient {
     void onDocumentReady(String title);
     /** The page has damage (or a running fling): deliver one vsync via ITangentRenderer.frame. */
     void requestFrame();
+    /** Answer to frame(): drawn = the shared frame buffer holds a new image to put on screen. */
+    void frameDone(boolean drawn);
     /** A link was activated and not cancelled by page script; the app applies its URL policy. */
     void onLinkActivated(String href);
     /**

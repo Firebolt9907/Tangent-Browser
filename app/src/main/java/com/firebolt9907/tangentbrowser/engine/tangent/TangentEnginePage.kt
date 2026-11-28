@@ -28,11 +28,12 @@ internal class TangentEnginePage(
     override var lifecycle = PageLifecycle.FOREGROUND
         private set
     private val observers = LinkedHashSet<EnginePageObserver>()
-    /** One pending vsync at most; the renderer asks again if it still has damage after drawing. */
-    private var frameRequested = false
-    private val vsync = android.view.Choreographer.FrameCallback { t ->
-        frameRequested = false
-        if (!closed) renderer.call { it.frame(pageId, t) }
+    /** The attached [TangentPageView]: owns vsync, the shared frame buffer and the screen copy. */
+    var frameSink: FrameSink? = null
+
+    interface FrameSink {
+        fun onFrameRequested()
+        fun onFrameDone(drawn: Boolean)
     }
     private val history = SessionHistory()
     private var closed = false
@@ -47,11 +48,8 @@ internal class TangentEnginePage(
             history.current?.title = title.orEmpty()
             publish(title.orEmpty())
         }
-        override fun requestFrame() = renderer.postMain {
-            if (closed || frameRequested) return@postMain
-            frameRequested = true
-            android.view.Choreographer.getInstance().postFrameCallback(vsync)
-        }
+        override fun requestFrame() = renderer.postMain { if (!closed) frameSink?.onFrameRequested() }
+        override fun frameDone(drawn: Boolean) = renderer.postMain { if (!closed) frameSink?.onFrameDone(drawn) }
         override fun onLinkActivated(href: String?) = renderer.postMain {
             if (!closed && href != null) navigate(href) { history.push(href) }
         }
@@ -119,7 +117,7 @@ internal class TangentEnginePage(
         if (closed) return
         closed = true
         renderer.removeDeathListener(onRendererDeath)
-        android.view.Choreographer.getInstance().removeFrameCallback(vsync)
+        frameSink = null
         renderer.call { it.destroyPage(pageId) }
         observers.clear()
     }

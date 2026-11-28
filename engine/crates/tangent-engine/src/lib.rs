@@ -518,6 +518,11 @@ impl Page {
         Some(stats)
     }
 
+    /// Force the next frame to repaint everything (e.g. the host handed us a fresh, empty buffer).
+    pub fn invalidate(&mut self) {
+        self.damage |= Damage::PAINT;
+    }
+
     /// Release rasteriser caches and the retained frame (Android `onTrimMemory`). The DOM,
     /// styles and layout are kept. The next frame is a full repaint.
     pub fn trim_memory(&mut self) {

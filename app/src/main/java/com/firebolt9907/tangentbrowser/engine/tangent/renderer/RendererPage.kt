@@ -2,7 +2,6 @@ package com.firebolt9907.tangentbrowser.engine.tangent.renderer
 
 import android.content.res.AssetManager
 import android.util.Log
-import android.view.Surface
 import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
 import com.firebolt9907.tangentbrowser.engine.tangent.FlingAnimator
 import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient
@@ -24,7 +23,8 @@ internal class RendererPage(
     private val client: ITangentPageClient,
 ) {
     private var handle = 0L
-    private var surface: Surface? = null
+    private var frame: android.os.SharedMemory? = null
+    private var frameBuffer: java.nio.ByteBuffer? = null
     private var width = 1
     private var height = 1
     private var scale = 1f
@@ -52,17 +52,27 @@ internal class RendererPage(
         scheduleFrame()
     }
 
-    fun attachSurface(s: Surface, w: Int, h: Int, density: Float) {
-        surface = s
+    fun attachFrameBuffer(shm: android.os.SharedMemory, w: Int, h: Int, density: Float) {
+        detachFrameBuffer()
+        frame = shm
+        frameBuffer = shm.mapReadWrite()
+        // A request made before the buffer existed may have been dropped by the browser; ask again.
+        frameScheduled = false
         surfaceBroken = false
         width = w.coerceAtLeast(1); height = h.coerceAtLeast(1); scale = density
-        if (handle != 0L) TangentNative.nativeResize(handle, width, height, scale)
+        if (handle != 0L) {
+            TangentNative.nativeResize(handle, width, height, scale)
+            TangentNative.nativeInvalidate(handle) // the new buffer is empty: repaint all of it
+        }
         scheduleFrame()
     }
 
-    fun detachSurface() {
-        surface = null
+    fun detachFrameBuffer() {
         fling.cancel()
+        frameBuffer?.let { android.os.SharedMemory.unmap(it) }
+        frameBuffer = null
+        frame?.close()
+        frame = null
     }
 
     fun scrollBy(dy: Float) {
@@ -106,7 +116,7 @@ internal class RendererPage(
 
     fun destroy() {
         destroyNative()
-        surface = null
+        detachFrameBuffer()
     }
 
     // ---- internals ----
@@ -149,7 +159,7 @@ internal class RendererPage(
     }
 
     private fun scheduleFrame() {
-        if (frameScheduled || surface == null || handle == 0L || surfaceBroken) return
+        if (frameScheduled || frameBuffer == null || handle == 0L || surfaceBroken) return
         if (lifecycle != PageLifecycle.FOREGROUND) return
         frameScheduled = true
         // Vsync comes from the browser process (isolated processes cannot use Choreographer).
@@ -158,8 +168,11 @@ internal class RendererPage(
 
     fun doFrame(frameTimeNanos: Long) {
         frameScheduled = false
-        val s = surface ?: return
-        if (handle == 0L) return
+        val buf = frameBuffer
+        if (buf == null || handle == 0L) {
+            client.safely { frameDone(false) }
+            return
+        }
         if (fling.isActive) {
             val dt = if (lastFrameNanos == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNanos) / 1e9f).coerceIn(0f, 0.05f)
             val delta = fling.step(dt)
@@ -167,10 +180,12 @@ internal class RendererPage(
             if (delta != 0f && !TangentNative.nativeScrollBy(handle, 0f, delta)) fling.cancel()
         }
         lastFrameNanos = if (fling.isActive) frameTimeNanos else 0L
-        if (TangentNative.nativeRenderToSurface(handle, s) == -2L) {
+        val us = TangentNative.nativeRenderToBuffer(handle, buf)
+        client.safely { frameDone(us >= 0) } // the browser copies it to the screen
+        if (us == -2L) {
             // Do not reschedule: damage is still pending, so re-checking would spin every vsync.
-            // The next attachSurface (surface change) or new damage retries.
-            Log.w(TAG, "surface render failed; retrying on next surface change or damage")
+            // The next attachFrameBuffer (size change) or new damage retries.
+            Log.w(TAG, "frame buffer render failed; retrying on next buffer or damage")
             surfaceBroken = true
             fling.cancel()
             return

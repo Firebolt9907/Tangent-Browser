@@ -434,6 +434,9 @@ val buildTangentEngine by tasks.registering {
         ?: sdkDir?.let { File(it, "ndk").listFiles()?.filter { d -> d.isDirectory }?.maxByOrNull { d -> d.name } }
     val enabled = tangentEngineEnabled // local copy: the config cache cannot serialize script refs
     onlyIf { enabled }
+    // The ABI list must be an input: otherwise switching -PtangentAbis reuses the previous ABI's
+    // output and the APK silently ships without the engine (seen: x86_64 output in an arm64 build).
+    inputs.property("abis", abis)
     inputs.dir(File(engineDir, "crates")).withPropertyName("engineSources")
     inputs.file(File(engineDir, "Cargo.toml")).withPropertyName("engineWorkspace")
     inputs.file(File(engineDir, "Cargo.lock")).optional()

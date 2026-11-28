@@ -8,8 +8,8 @@
 #   engine/tools/v8-android/cargo-ndk.sh <cargo ndk args…>
 #   e.g. cargo-ndk.sh -t arm64-v8a -P 26 build --release -p tangent-engine-android
 #
-# The first build per ABI compiles V8 (hours on a small machine); later builds reuse it from
-# engine/target. Set RUSTY_V8_ARCHIVE to a previously built librusty_v8.a to skip it entirely.
+# The first build per ABI compiles V8 (hours on a small machine) into ~/.cache/tangent-v8/archives;
+# later builds just link it. TANGENT_V8_ARCHIVE_DIR points elsewhere (e.g. a shared cache).
 #
 # Needs network access to chromium.googlesource.com, commondatastorage.googleapis.com,
 # chrome-infra-packages.appspot.com and dl.google.com (NDK r26c).
@@ -67,7 +67,39 @@ cd "$ENGINE"
 # (third_party/rust/chromium_crates_io). Until they are vendored here, Android builds ship without
 # the Temporal API (listed in COMPATIBILITY.md). Everything else in V8 is unaffected.
 export GN_ARGS="${GN_ARGS:-} v8_enable_temporal_support=false"
-if [ -n "${RUSTY_V8_ARCHIVE:-}" ]; then
-  exec env ANDROID_NDK_HOME="$NDK" cargo ndk "$@"
-fi
-exec env ANDROID_NDK_HOME="$NDK" V8_FROM_SOURCE=1 GN="$TOOLS/gn/gn" NINJA="$(command -v ninja)" cargo ndk "$@"
+# V8 is built from source once per ABI and cached as a rusty_v8 "archive directory" (static lib +
+# generated binding named like upstream release assets). The real build then links against it.
+#
+# Bindings: rusty_v8 regenerates them with bindgen, which needs libclang >= 21.1 matching Chromium's
+# libc++ — neither the NDK's (21.0) nor Ubuntu's (20) qualify, and Chromium ships no Linux libclang.
+# The published bindings for the same CPU on Linux are generated from the same headers, bundled
+# libc++ and LP64 ABI, so they are reused for Android (verified by the emulator functional tests).
+ARCHIVES="${TANGENT_V8_ARCHIVE_DIR:-$HOME/.cache/tangent-v8/archives}"
+mkdir -p "$ARCHIVES"
+abis=()
+prev=""
+for a in "$@"; do
+  [ "$prev" = "-t" ] && abis+=("$a")
+  prev="$a"
+done
+for abi in "${abis[@]}"; do
+  case "$abi" in
+    arm64-v8a) target=aarch64-linux-android; linux=aarch64-unknown-linux-gnu ;;
+    x86_64) target=x86_64-linux-android; linux=x86_64-unknown-linux-gnu ;;
+    *) echo "unsupported ABI for V8: $abi" >&2; exit 1 ;;
+  esac
+  lib="$ARCHIVES/librusty_v8_release_$target.a"
+  bind="$ARCHIVES/src_binding_release_$target.rs"
+  if [ ! -s "$lib" ]; then
+    echo "[v8] building V8 from source for $abi (hours on a small machine)..." >&2
+    env ANDROID_NDK_HOME="$NDK" V8_FROM_SOURCE=1 GN="$TOOLS/gn/gn" NINJA="$(command -v ninja)" \
+      cargo ndk -t "$abi" -P 26 build --release -p v8 >&2 || true   # bindgen step is expected to fail
+    built="$ENGINE/target/$target/release/gn_out/obj/librusty_v8.a"
+    [ -s "$built" ] || { echo "[v8] V8 build for $abi produced no archive" >&2; exit 1; }
+    cp "$built" "$lib"
+  fi
+  if [ ! -s "$bind" ]; then
+    curl -sfL -o "$bind" "https://github.com/denoland/rusty_v8/releases/download/v$VER/src_binding_release_$linux.rs"
+  fi
+done
+exec env ANDROID_NDK_HOME="$NDK" RUSTY_V8_ARCHIVE="$ARCHIVES" cargo ndk "$@"

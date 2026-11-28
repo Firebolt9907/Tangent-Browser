@@ -39,6 +39,37 @@ internal class TangentPageView(
     private var wantFrame = false
     private val vsync = android.view.Choreographer.FrameCallback { t -> onVsync(t) }
 
+    // Refresh-rate voting (energy-aware): ask for the display's top rate only while frames are
+    // actually being produced (touch, scroll, fling, script animation), and withdraw the request
+    // shortly after the last frame so a static page lets the panel drop back down. Without a vote
+    // the system keeps the panel at its default (60 Hz on a Pixel 8).
+    private var highRateVoted = false
+    private val dropRateVote = Runnable { voteFrameRate(high = false) }
+
+    private fun maxRefreshRate(): Float =
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            context.display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 60f
+        } else {
+            60f
+        }
+
+    private fun voteFrameRate(high: Boolean) {
+        if (high) {
+            removeCallbacks(dropRateVote)
+            postDelayed(dropRateVote, RATE_IDLE_MS) // one pending message, re-armed per frame
+        }
+        if (android.os.Build.VERSION.SDK_INT < 30 || high == highRateVoted) return
+        val surface = holder.surface
+        if (!surface.isValid) return
+        highRateVoted = high
+        runCatching {
+            surface.setFrameRate(
+                if (high) maxRefreshRate() else 0f, // 0 = no preference
+                android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+            )
+        }
+    }
+
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var velocityTracker: VelocityTracker? = null
     private var downY = 0f
@@ -48,6 +79,7 @@ internal class TangentPageView(
     private val sink = object : TangentEnginePage.FrameSink {
         override fun onFrameRequested() {
             wantFrame = true
+            voteFrameRate(high = true)
             postVsync()
         }
 
@@ -83,6 +115,7 @@ internal class TangentPageView(
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) {
         surfaceSize = w to h
+        highRateVoted = false // a new Surface has no vote yet
         page?.let { sendFrameBuffer(it, w, h) }
     }
 
@@ -134,6 +167,7 @@ internal class TangentPageView(
         val id = page?.pageId ?: return true
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                voteFrameRate(high = true) // be at full rate before the first scroll frame
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 downY = event.y; lastY = event.y; dragging = false
@@ -171,4 +205,9 @@ internal class TangentPageView(
     }
 
     override fun performClick(): Boolean = super.performClick()
+
+    private companion object {
+        /** How long after the last frame the high refresh-rate vote is withdrawn. */
+        const val RATE_IDLE_MS = 500L
+    }
 }

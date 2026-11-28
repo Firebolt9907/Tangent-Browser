@@ -12,6 +12,7 @@ blitz-traits.workspace = true
 anyrender.workspace = true
 anyrender_vello_cpu.workspace = true
 kurbo = "0.13"
+color = "0.3"
 peniko = "0.6"
 stylo = { version = "0.24", default-features = false }
 # Blitz depends on `image` with every format disabled; enable the web's common raster formats.

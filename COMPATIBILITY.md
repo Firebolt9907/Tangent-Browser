@@ -40,3 +40,12 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Accessibility tree | no | Blitz has AccessKit support (feature off); Android bridge not built. |
 | Media (audio/video) | no | Planned via MediaCodec. |
 | Storage, cookies | no | |
+
+## Browser features implemented natively (no page-script injection)
+
+| Feature | Status | Notes |
+|---|---|---|
+| Theme colour (`<meta name="theme-color">`, light-scheme `media`) | tested | `probes::theme_color` — replaces the injected ThemeColorProbe script. |
+| Login form detection (password + username, identifier-first step) | tested | `probes::login_fields` — port of LoginFieldProbe; visibility from real layout (hidden decoy passwords ignored). |
+| One-time-code field detection | tested | `probes::otp_fields` — port of OtpAutofill's detector. |
+| Not yet wired to Android autofill/SMS UI | — | The probes exist in the engine; the Tangent browser has no autofill surface yet. |

@@ -25,6 +25,7 @@ use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 
 pub mod damage;
+pub mod probes;
 pub mod resources;
 pub use damage::Damage;
 pub use resources::ResourceLoader;
@@ -324,6 +325,25 @@ impl Page {
             let errors = std::mem::take(&mut *stats.errors.lock().unwrap());
             self.console.extend(errors.into_iter().map(|e| ("warn".to_owned(), e)));
         }
+    }
+
+    /// Declared `<meta name="theme-color">` (opaque RGBA). Native replacement for the injected
+    /// ThemeColorProbe script.
+    pub fn theme_color(&mut self) -> Option<[u8; 4]> {
+        self.ensure_resolved();
+        probes::theme_color(&self.doc.borrow())
+    }
+
+    /// Visible sign-in fields (native LoginFieldProbe), from the current layout.
+    pub fn login_fields(&mut self) -> Option<probes::LoginFields> {
+        self.ensure_resolved();
+        probes::login_fields(&self.doc.borrow())
+    }
+
+    /// Visible one-time-code fields (native OtpAutofill detector), from the current layout.
+    pub fn otp_fields(&mut self) -> Vec<blitz_dom::NodeId> {
+        self.ensure_resolved();
+        probes::otp_fields(&self.doc.borrow())
     }
 
     /// Whether a JavaScript runtime exists for this page (only documents with scripts get one).

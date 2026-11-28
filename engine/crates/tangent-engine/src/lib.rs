@@ -14,6 +14,8 @@
 //! `None` when nothing visible changed, so a static page costs zero CPU per vsync. The host must
 //! only schedule a frame (e.g. via Choreographer) when [`Page::needs_frame`] is true.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use anyrender::{ImageRenderer, PaintScene};
@@ -62,7 +64,11 @@ pub struct FrameStats {
 
 /// One document. Not `Send`-shared: a page is driven from a single engine thread.
 pub struct Page {
-    doc: HtmlDocument,
+    /// Shared with the script runtime (DOM bindings mutate it). Borrowed briefly, never across
+    /// a call into script.
+    doc: Rc<RefCell<HtmlDocument>>,
+    #[cfg(feature = "js")]
+    script: Option<tangent_js::ScriptHost>,
     renderer: VelloCpuImageRenderer,
     /// Second rasteriser sized to the exposed strip during scroll frames.
     strip_renderer: Option<VelloCpuImageRenderer>,
@@ -79,6 +85,7 @@ pub struct Page {
     /// Sub-pixel scroll not yet applied, in physical px. Scroll offsets are kept on whole physical
     /// pixels so a shifted frame is pixel-identical to a full repaint.
     scroll_remainder: (f32, f32),
+    console: Vec<(String, String)>,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -100,10 +107,15 @@ impl Page {
         let config = DocumentConfig {
             viewport: Some(blitz_viewport(viewport)),
             base_url: base_url.map(str::to_owned),
+            // Needed for innerHTML from script.
+            html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
             ..Default::default()
         };
-        let doc = HtmlDocument::from_html(html, config);
-        Self {
+        let doc = Rc::new(RefCell::new(HtmlDocument::from_html(html, config)));
+        #[allow(unused_mut)]
+        let mut page = Self {
+            #[cfg(feature = "js")]
+            script: None,
             doc,
             renderer: VelloCpuImageRenderer::new(viewport.width, viewport.height),
             strip_renderer: None,
@@ -113,7 +125,11 @@ impl Page {
             frame_scroll_px: (0, 0),
             scroll_invariant: false,
             scroll_remainder: (0.0, 0.0),
-        }
+            console: Vec::new(),
+        };
+        #[cfg(feature = "js")]
+        page.start_scripts();
+        page
     }
 
     pub fn viewport(&self) -> ViewportSize {
@@ -130,7 +146,7 @@ impl Page {
             return;
         }
         self.viewport = viewport;
-        self.doc.set_viewport(blitz_viewport(viewport));
+        self.doc.borrow_mut().set_viewport(blitz_viewport(viewport));
         self.renderer.resize(viewport.width, viewport.height);
         self.frame.clear();
         self.damage |= Damage::ALL;
@@ -153,10 +169,12 @@ impl Page {
             return false;
         }
         let before = self.scroll_px();
-        self.doc.scroll_viewport_by_has_changed(-wx as f64 / s, -wy as f64 / s);
+        let mut doc = self.doc.borrow_mut();
+        doc.scroll_viewport_by_has_changed(-wx as f64 / s, -wy as f64 / s);
         // Snap to the physical pixel grid (also absorbs float error and edge clamping).
-        let p = self.doc.viewport_scroll();
-        self.doc.set_viewport_scroll(blitz_dom::Point { x: (p.x * s).round() / s, y: (p.y * s).round() / s });
+        let p = doc.viewport_scroll();
+        doc.set_viewport_scroll(blitz_dom::Point { x: (p.x * s).round() / s, y: (p.y * s).round() / s });
+        drop(doc);
         let after = self.scroll_px();
         if after == before {
             self.scroll_remainder = (0.0, 0.0); // At an edge: don't bank movement against it.
@@ -170,43 +188,67 @@ impl Page {
 
     /// Current viewport scroll offset in CSS pixels.
     pub fn scroll_offset(&self) -> (f64, f64) {
-        let p = self.doc.viewport_scroll();
+        let p = self.doc.borrow().viewport_scroll();
         (p.x, p.y)
     }
 
     fn scroll_px(&self) -> (i64, i64) {
         let s = self.viewport.scale as f64;
-        let p = self.doc.viewport_scroll();
+        let p = self.doc.borrow().viewport_scroll();
         ((p.x * s).round() as i64, (p.y * s).round() as i64)
     }
 
     /// Total document height in CSS pixels (after layout).
     pub fn content_height(&mut self) -> f32 {
         self.ensure_resolved();
-        let l = self.doc.root_element().final_layout();
-        l.size.height
+        self.doc.borrow().root_element().final_layout().size.height
     }
 
-    /// Resolve a tap at physical-pixel coordinates.
+    /// Resolve a tap at physical-pixel coordinates: dispatch a `click` to the hit element (page
+    /// script may handle it or call `preventDefault()`), then report a link for the host to
+    /// navigate unless the default action was prevented.
     pub fn tap(&mut self, x_px: f32, y_px: f32) -> TapResult {
         self.ensure_resolved();
         let s = self.viewport.scale;
         // `hit` takes document (layout) coordinates, so add the viewport scroll. (Blitz's
         // `element_from_point` does not account for scroll — taps landed on the wrong element.)
         let (sx, sy) = self.scroll_offset();
-        let Some(hit) = self.doc.hit(x_px / s + sx as f32, y_px / s + sy as f32) else {
-            return TapResult::None;
+        let target = {
+            let doc = self.doc.borrow();
+            let Some(hit) = doc.hit(x_px / s + sx as f32, y_px / s + sy as f32) else {
+                return TapResult::None;
+            };
+            // Events target elements; text nodes and anonymous boxes resolve to their element.
+            let mut id = doc.nearest_non_anonymous_ancestor(hit.node_id).unwrap_or(hit.node_id);
+            while let Some(node) = doc.get_node(id) {
+                if node.is_element() {
+                    break;
+                }
+                match node.parent {
+                    Some(p) => id = p,
+                    None => break,
+                }
+            }
+            id
         };
-        let mut id = hit.node_id;
+        #[cfg(feature = "js")]
+        if let Some(script) = self.script.as_mut() {
+            let prevented = script.dispatch_click(target);
+            self.after_script();
+            if prevented {
+                return TapResult::None;
+            }
+        }
+        let doc = self.doc.borrow();
         let href_attr = LocalName::from("href");
+        let mut id = target;
         loop {
-            let Some(node) = self.doc.get_node(id) else { return TapResult::None };
+            let Some(node) = doc.get_node(id) else { return TapResult::None };
             if let Some(el) = node.element_data()
                 && &*el.name.local == "a"
                 && let Some(href) = el.attr(href_attr.clone())
             {
-                let resolved = self
-                    .doc
+                let resolved = doc
                     .base_url()
                     .join(href)
                     .map(|u| u.to_string())
@@ -220,9 +262,77 @@ impl Page {
         }
     }
 
+    /// Milliseconds until the next script timer is due (`None`: no timers, schedule nothing).
+    /// The host schedules a single wakeup for this and then calls [`run_timers`](Self::run_timers).
+    pub fn next_timer_ms(&mut self) -> Option<f64> {
+        #[cfg(feature = "js")]
+        if let Some(script) = self.script.as_mut() {
+            return script.next_timer_ms();
+        }
+        None
+    }
+
+    /// Run due script timers; records damage if they changed the DOM.
+    pub fn run_timers(&mut self) {
+        #[cfg(feature = "js")]
+        if let Some(script) = self.script.as_mut() {
+            script.run_timers();
+            self.after_script();
+        }
+    }
+
+    /// Evaluate script in the page (creating the runtime if needed). For host features and tests.
+    #[cfg(feature = "js")]
+    pub fn eval(&mut self, source: &str) -> Result<String, String> {
+        let url = self.doc.borrow().base_url().to_string();
+        let doc = self.doc.clone();
+        let r = self.script.get_or_insert_with(|| tangent_js::ScriptHost::new(doc, &url)).eval(source);
+        self.after_script();
+        r
+    }
+
+    /// Whether a JavaScript runtime exists for this page (only documents with scripts get one).
+    pub fn has_script_runtime(&self) -> bool {
+        #[cfg(feature = "js")]
+        return self.script.is_some();
+        #[cfg(not(feature = "js"))]
+        false
+    }
+
+    /// Console output from page script since the last call (`(level, text)`).
+    pub fn take_console(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.console)
+    }
+
+    #[cfg(feature = "js")]
+    fn after_script(&mut self) {
+        if let Some(script) = self.script.as_ref() {
+            if script.take_mutated() {
+                self.damage |= Damage::STYLE | Damage::LAYOUT;
+            }
+            self.console.extend(script.take_console().into_iter().map(|m| (m.level.to_owned(), m.text)));
+        }
+    }
+
+    /// Start the script runtime only if the document has scripts: static pages never pay for a
+    /// V8 context (memory) or script execution (energy).
+    #[cfg(feature = "js")]
+    fn start_scripts(&mut self) {
+        let has_scripts = self.doc.borrow().query_selector("script").ok().flatten().is_some();
+        if !has_scripts {
+            return;
+        }
+        let url = self.doc.borrow().base_url().to_string();
+        let mut host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
+        host.run_document_scripts();
+        self.script = Some(host);
+        self.after_script();
+    }
+
     /// Document `<title>` text, if any.
     pub fn title(&self) -> Option<String> {
-        let doc: &BaseDocument = &self.doc;
+        let doc = self.doc.borrow();
+        let doc: &BaseDocument = &doc;
         let title_id = doc.query_selector("title").ok().flatten()?;
         let text = doc.get_node(title_id)?.text_content();
         let t = text.trim();
@@ -305,7 +415,7 @@ impl Page {
     fn full_frame(&mut self) -> FrameKind {
         let ViewportSize { width, height, scale } = self.viewport;
         self.frame.resize(width as usize * height as usize * 4, 0);
-        paint_rows(&mut self.renderer, &mut self.doc, scale, width, height, &mut self.frame);
+        paint_rows(&mut self.renderer, &mut self.doc.borrow_mut(), scale, width, height, &mut self.frame);
         self.frame_scroll_px = self.scroll_px();
         FrameKind::Full
     }
@@ -339,12 +449,14 @@ impl Page {
             0
         };
         // Paint the strip as a viewport of height n whose scroll origin is `top` px further down.
-        let saved = self.doc.viewport_scroll();
-        self.doc.set_viewport_scroll(blitz_dom::Point { x: saved.x, y: saved.y + top as f64 / scale as f64 });
+        let mut doc = self.doc.borrow_mut();
+        let saved = doc.viewport_scroll();
+        doc.set_viewport_scroll(blitz_dom::Point { x: saved.x, y: saved.y + top as f64 / scale as f64 });
         let strip = self.strip_renderer.get_or_insert_with(|| VelloCpuImageRenderer::new(width, n as u32));
         strip.resize(width, n as u32);
-        paint_rows(strip, &mut self.doc, scale, width, n as u32, &mut self.frame[top * row..(top + n) * row]);
-        self.doc.set_viewport_scroll(saved);
+        paint_rows(strip, &mut doc, scale, width, n as u32, &mut self.frame[top * row..(top + n) * row]);
+        doc.set_viewport_scroll(saved);
+        drop(doc);
         self.frame_scroll_px = (cx, cy);
         Some(FrameKind::ScrollShift { repainted_rows: n as u32 })
     }
@@ -352,10 +464,10 @@ impl Page {
     /// Run style + layout if damage requires it. Returns true if it ran.
     fn ensure_resolved(&mut self) -> bool {
         if self.damage.intersects(Damage::STYLE | Damage::LAYOUT) {
-            self.doc.resolve(0.0);
+            self.doc.borrow_mut().resolve(0.0);
             self.damage.remove(Damage::STYLE | Damage::LAYOUT);
             self.damage |= Damage::PAINT;
-            self.scroll_invariant = !has_viewport_anchored_content(&self.doc);
+            self.scroll_invariant = !has_viewport_anchored_content(&self.doc.borrow());
             true
         } else {
             false

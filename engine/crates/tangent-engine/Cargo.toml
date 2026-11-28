@@ -14,6 +14,12 @@ anyrender_vello_cpu.workspace = true
 kurbo = "0.13"
 peniko = "0.6"
 stylo = { version = "0.24", default-features = false }
+tangent-js = { path = "../tangent-js", optional = true }
+
+[features]
+default = ["js"]
+# JavaScript via V8. Off: static documents only (smaller binary, no V8 build needed).
+js = ["dep:tangent-js"]
 
 [dev-dependencies]
 png = "0.18"

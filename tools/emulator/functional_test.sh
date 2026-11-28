@@ -21,6 +21,9 @@ top()  { $A shell dumpsys activity activities | grep -m1 topResumedActivity | gr
 shot() { $A exec-out screencap -p > "$OUT/$1.png"; }
 
 $A shell setprop debug.hwui.drawing_enabled 1 >/dev/null 2>&1 || true  # ATD images disable app drawing
+# Keep the display on for the whole run: a sleeping display makes screencap black and drops input.
+$A shell svc power stayon true; $A shell settings put system screen_off_timeout 1800000
+$A shell input keyevent KEYCODE_WAKEUP
 $A shell "run-as $P sh -c 'mkdir -p shared_prefs && echo \"<?xml version=\\\"1.0\\\" encoding=\\\"utf-8\\\" standalone=\\\"yes\\\" ?><map><string name=\\\"engineBackend\\\">TANGENT</string></map>\" > shared_prefs/tangent_global_prefs.xml'"
 # MainActivity asks for notifications at launch; pre-grant so the Gecko check sees the browser.
 $A shell pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null || true
@@ -33,13 +36,13 @@ sleep "${BOOT_WAIT:-75}"
 [ "$(title)" = "Tangent engine proof of concept" ] && ok "page <title> reaches the Kotlin title bar" || bad "title='$(title)'"
 shot 01-start
 
-# Tap "a link" in the Text card -> second.html
-$A shell input tap 532 763; sleep 20
+# Tap "a link" in the Text card -> second.html (layout: title bar, banner, address field, page)
+$A shell input tap 530 852; sleep 20
 [ "$(title)" = "Second page" ] && ok "link tap navigates (hit test + base URL + history)" || bad "after tap title='$(title)'"
 shot 02-second
 
 # The network link on the second page must be refused (stay on the page, no blank document).
-$A shell input tap 280 784; sleep 15   # the "A network URL" link (https://example.com/)
+$A shell input tap 280 859; sleep 15   # the "A network URL" link (https://example.com/)
 [ "$(title)" = "Second page" ] && ok "network link does not replace the document" || bad "after network tap title='$(title)'"
 
 $A shell input keyevent KEYCODE_BACK; sleep 20

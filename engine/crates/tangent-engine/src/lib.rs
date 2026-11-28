@@ -25,7 +25,9 @@ use blitz_html::HtmlDocument;
 use blitz_traits::shell::{ColorScheme, Viewport};
 
 pub mod damage;
+pub mod resources;
 pub use damage::Damage;
+pub use resources::ResourceLoader;
 
 /// Physical-pixel viewport plus device scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -86,6 +88,7 @@ pub struct Page {
     /// pixels so a shifted frame is pixel-identical to a full repaint.
     scroll_remainder: (f32, f32),
     console: Vec<(String, String)>,
+    load_stats: Option<std::sync::Arc<resources::LoadStats>>,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -104,7 +107,25 @@ impl Page {
     /// `<link rel=stylesheet>` and `<img>` with remote URLs are skipped. This is reported as
     /// unsupported in COMPATIBILITY.md rather than silently faked.
     pub fn load_html(html: &str, base_url: Option<&str>, viewport: ViewportSize) -> Self {
+        Self::load_html_with(html, base_url, viewport, None)
+    }
+
+    /// Like [`load_html`](Self::load_html), resolving subresources (images, stylesheets, fonts)
+    /// through `loader`. Without a loader, subresources are not fetched.
+    pub fn load_html_with(
+        html: &str,
+        base_url: Option<&str>,
+        viewport: ViewportSize,
+        loader: Option<std::sync::Arc<dyn ResourceLoader>>,
+    ) -> Self {
+        let mut load_stats = None;
+        let net_provider = loader.map(|l| {
+            let (p, stats) = resources::LoaderNetProvider::new(l);
+            load_stats = Some(stats);
+            std::sync::Arc::new(p) as std::sync::Arc<dyn blitz_traits::net::NetProvider>
+        });
         let config = DocumentConfig {
+            net_provider,
             viewport: Some(blitz_viewport(viewport)),
             base_url: base_url.map(str::to_owned),
             // Needed for innerHTML from script.
@@ -126,7 +147,10 @@ impl Page {
             scroll_invariant: false,
             scroll_remainder: (0.0, 0.0),
             console: Vec::new(),
+            load_stats: None,
         };
+        page.load_stats = load_stats;
+        page.drain_load_errors();
         #[cfg(feature = "js")]
         page.start_scripts();
         page
@@ -289,6 +313,17 @@ impl Page {
         let r = self.script.get_or_insert_with(|| tangent_js::ScriptHost::new(doc, &url)).eval(source);
         self.after_script();
         r
+    }
+
+    fn loads_completed(&self) -> usize {
+        self.load_stats.as_ref().map_or(0, |s| s.completed.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn drain_load_errors(&mut self) {
+        if let Some(stats) = &self.load_stats {
+            let errors = std::mem::take(&mut *stats.errors.lock().unwrap());
+            self.console.extend(errors.into_iter().map(|e| ("warn".to_owned(), e)));
+        }
     }
 
     /// Whether a JavaScript runtime exists for this page (only documents with scripts get one).
@@ -464,7 +499,16 @@ impl Page {
     /// Run style + layout if damage requires it. Returns true if it ran.
     fn ensure_resolved(&mut self) -> bool {
         if self.damage.intersects(Damage::STYLE | Damage::LAYOUT) {
-            self.doc.borrow_mut().resolve(0.0);
+            // Resources delivered during a pass (a stylesheet, then the images it references)
+            // need another pass. Bounded: each round can only follow one more level of references.
+            for _ in 0..4 {
+                let before = self.loads_completed();
+                self.doc.borrow_mut().resolve(0.0);
+                if self.loads_completed() == before {
+                    break;
+                }
+            }
+            self.drain_load_errors();
             self.damage.remove(Damage::STYLE | Damage::LAYOUT);
             self.damage |= Damage::PAINT;
             self.scroll_invariant = !has_viewport_anchored_content(&self.doc.borrow());

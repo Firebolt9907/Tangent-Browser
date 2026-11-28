@@ -122,6 +122,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true // Tangent renderer sandbox IPC (engine/tangent/ITangentRenderer.aidl)
     }
     lint {
         // Keep the build honest: lint errors fail the build (so regressions like a bad

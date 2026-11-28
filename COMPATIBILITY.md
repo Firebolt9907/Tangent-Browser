@@ -20,8 +20,10 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Nested scroll containers (`overflow: scroll`) | no | Blitz supports it; not wired to touch input yet. |
 | Link activation (tap → `<a href>` → navigation) | tested | Resolved against the base URL; navigation policy is the host's. |
 | Forms, focus, text input, IME | no | |
-| Images | no | No net provider; packaged images not wired yet. |
-| `<link rel=stylesheet>`, `@import`, `@font-face` | no | No resource loading yet. |
+| Images: `<img>` PNG / JPEG / GIF / WebP, intrinsic + CSS sizing | tested | Via the host `ResourceLoader` (Android: packaged assets through `AAssetManager`). CPU decode at full size — hardware decode + downsampling to display size is ROADMAP M4. SVG images not enabled. |
+| CSS `background-image: url(…)` | tested | |
+| `<link rel=stylesheet>` (and images it references) | tested | Bounded re-resolve while referenced resources keep arriving. `@import` / `@font-face` untested. |
+| Missing subresources | tested | Reported to the page console, never silently faked. |
 | Network (`http:`, `https:`) | no | **Refused** with an explicit message (`TangentUrlPolicy`). |
 | JavaScript language (ES2025+, WebAssembly) | works | V8 152 (host prebuilt; Android built from source). `Temporal` is **not** available on Android builds (see DECISIONS D3). `javascript:` URLs refused. |
 | Inline classic `<script>` | tested | Run in document order after parsing (not interleaved with parsing: `document.write` is unsupported). |

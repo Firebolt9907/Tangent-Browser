@@ -59,7 +59,12 @@ keyboard/pointer events; compile-cache; vendor ICU4X to restore `Temporal` on An
 Spike V8 vs SpiderMonkey on device (DECISIONS D3), then DOM bindings (WebIDL codegen), event loop
 with coalesced timers, and GC/DOM ownership design. Fuzzing (`cargo fuzz`) on parsers starts here.
 
-## M6 — Process isolation and the tab lifecycle
+## M6 — Process isolation and the tab lifecycle (renderer sandbox done)
+
+Done: engine runs in an `isolatedProcess` renderer; browser process never loads it; crash →
+reload. Next: site-per-process, network broker, seccomp audit, V8 sandbox (see M5).
+
+## M6 (original plan)
 
 Renderer processes (isolatedProcess services), site isolation, IPC; tiered lifecycle
 (FOREGROUND/BACKGROUND/FROZEN/DISCARDED already modelled in `PageLifecycle`) with legitimate

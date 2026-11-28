@@ -53,11 +53,15 @@ What keeps it safe *now* is scope, not sandboxing:
   script; a watchdog terminates scripts after 10 s. V8's own sandbox and pointer compression are
   currently **disabled** (rusty_v8 defaults) — must be enabled before untrusted script is allowed.
 - **No network, no storage** — so no same-origin, cookie or credential surface exists yet.
-- **In-process.** The renderer runs in the app process (no isolated process yet). A memory-safety
-  bug in a parser would be an app compromise; this is why untrusted input is not allowed. Likewise
-  a Rust panic in the engine aborts the whole app process (no unwinding crosses JNI) — a crash, not
-  memory corruption, but it takes the browser down with it. Out-of-process rendering (ROADMAP M6)
-  fixes both.
+- **Sandboxed renderer process.** The engine (parsing, V8, layout, paint) runs only in
+  `TangentRendererService`, an `android:isolatedProcess` (`:tangent_renderer`): its own UID with no
+  permissions, no network, no access to app data or other apps, and no binder services beyond what
+  the app passes it. The browser process never loads `libtangent_engine.so`. The renderer draws into
+  a `Surface` the app hands over; input and documents arrive over a narrow AIDL interface
+  (`ITangentRenderer`); link activations come back as *requests* the app checks against
+  `TangentUrlPolicy` before anything loads. A crash (Rust panic → abort, V8 OOM) kills only the
+  renderer; the app sees the binder die, says so, and reloads the page. Not yet done: site-per-
+  process (all pages share one renderer), and a seccomp/syscall audit of the isolated process.
 - **Unsafe Rust** is limited to the JNI binding (handle deref, `Box::from_raw`,
   `ANativeWindow` acquisition) with stated invariants (`engine/DECISIONS.md` D8); the core crate has
   none. Third-party crates (264, all permissive/MPL-2.0) contain their own unsafe and are unaudited.
@@ -66,7 +70,9 @@ What keeps it safe *now* is scope, not sandboxing:
 the Tangent engine, so nothing enforces it. Whoever adds such a path must gate it on that flag.
 
 Gates before any untrusted (network) content may reach the engine (ROADMAP M4–M6):
-1. Renderer in an `android:isolatedProcess` service; IPC with validated, typed messages.
+1. ~~Renderer in an `android:isolatedProcess` service; IPC with validated, typed messages~~ — done
+   (subresources are still read by the renderer from APK assets; with networking they must go
+   through an app-process broker).
 2. Site isolation (process per site) and partitioned storage/cookies per top-level site.
 3. Same-origin policy, CSP, mixed-content blocking; TLS via rustls with Android trust roots,
    certificate errors fail closed.

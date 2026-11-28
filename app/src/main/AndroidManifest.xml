@@ -105,6 +105,14 @@
         -->
         <!-- Experimental independent engine preview (Settings → Advanced → Experimental).
              Not exported: it loads packaged pages only and is not a browsing surface. -->
+        <!-- Website sandbox: the Tangent engine (parsing, V8, layout, paint) runs here, in an
+             isolated process with no permissions, no network and no app data. -->
+        <service
+            android:name=".engine.tangent.renderer.TangentRendererService"
+            android:isolatedProcess="true"
+            android:process=":tangent_renderer"
+            android:exported="false" />
+
         <activity
             android:name=".EnginePreviewActivity"
             android:exported="false"

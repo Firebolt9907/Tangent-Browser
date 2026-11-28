@@ -46,11 +46,89 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     width: jint,
     height: jint,
     scale: jfloat,
+    assets: JObject,
 ) -> jlong {
     let html = opt_string(&mut env, &html).unwrap_or_default();
     let base = opt_string(&mut env, &base_url);
     let vp = ViewportSize::new(width.max(1) as u32, height.max(1) as u32, scale);
-    Box::into_raw(Box::new(Page::load_html(&html, base.as_deref(), vp))) as jlong
+    let loader = asset_loader::new(&mut env, &assets);
+    Box::into_raw(Box::new(Page::load_html_with(&html, base.as_deref(), vp, loader))) as jlong
+}
+
+/// Packaged-asset loader for subresources. Mirrors `TangentUrlPolicy`: only
+/// `file:///android_asset/engine-preview/…` (the URL is already normalised by the URL parser, so
+/// `..` cannot escape the prefix).
+pub const ASSET_SCOPE: &str = "file:///android_asset/engine-preview/";
+
+pub fn asset_path(url: &str) -> Result<&str, String> {
+    let rest = url.strip_prefix(ASSET_SCOPE).ok_or("outside the built-in test pages")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    if rest.is_empty() || rest.contains('\\') || rest.split('/').any(|seg| seg == ".." || seg == ".") {
+        return Err("invalid asset path".into());
+    }
+    Ok(&url["file:///android_asset/".len()..url.len() - (url.len() - ASSET_SCOPE.len() - rest.len())])
+}
+
+#[cfg(target_os = "android")]
+mod asset_loader {
+    use super::*;
+    use std::{ffi::CString, io::Read, ptr::NonNull, sync::Arc};
+    use tangent_engine::ResourceLoader;
+
+    struct AssetLoader {
+        mgr: NonNull<ndk_sys::AAssetManager>,
+        /// Keeps the Java AssetManager (and so the native one) alive while pages use it.
+        _java: jni::objects::GlobalRef,
+    }
+    // SAFETY: AAssetManager is documented thread-safe; the global ref pins its owner.
+    unsafe impl Send for AssetLoader {}
+    unsafe impl Sync for AssetLoader {}
+
+    impl ResourceLoader for AssetLoader {
+        fn load(&self, url: &str) -> Result<Vec<u8>, String> {
+            let path = asset_path(url)?;
+            let c = CString::new(path).map_err(|_| "invalid asset path")?;
+            // SAFETY: `mgr` is valid for as long as `_java` is held (see struct docs).
+            let mgr = unsafe { ndk::asset::AssetManager::from_ptr(self.mgr) };
+            let mut asset = mgr.open(&c).ok_or_else(|| format!("not packaged: {path}"))?;
+            let mut bytes = Vec::with_capacity(asset.length());
+            asset.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Ok(bytes)
+        }
+    }
+
+    pub fn new(env: &mut JNIEnv, assets: &JObject) -> Option<Arc<dyn ResourceLoader>> {
+        if assets.is_null() {
+            return None;
+        }
+        let global = env.new_global_ref(assets).ok()?;
+        // SAFETY: `env` is this thread's live JNIEnv and `assets` a live android.content.res.AssetManager.
+        let mgr = unsafe { ndk_sys::AAssetManager_fromJava(env.get_raw().cast(), assets.as_raw().cast()) };
+        Some(Arc::new(AssetLoader { mgr: NonNull::new(mgr)?, _java: global }))
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod asset_loader {
+    use super::*;
+    pub fn new(_env: &mut JNIEnv, _assets: &JObject) -> Option<std::sync::Arc<dyn tangent_engine::ResourceLoader>> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asset_path;
+
+    #[test]
+    fn asset_scope_is_enforced() {
+        assert_eq!(asset_path("file:///android_asset/engine-preview/img/a.png"), Ok("engine-preview/img/a.png"));
+        assert_eq!(asset_path("file:///android_asset/engine-preview/a.css?v=1#x"), Ok("engine-preview/a.css"));
+        assert!(asset_path("file:///android_asset/extensions/reader/manifest.json").is_err());
+        assert!(asset_path("https://example.com/a.png").is_err());
+        assert!(asset_path("file:///android_asset/engine-preview/../reader_rules.json").is_err());
+        assert!(asset_path("file:///android_asset/engine-preview/").is_err());
+    }
 }
 
 #[unsafe(no_mangle)]

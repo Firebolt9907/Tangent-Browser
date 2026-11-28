@@ -7,6 +7,8 @@ license-file.workspace = true
 [lib]
 name = "tangent_engine"
 crate-type = ["cdylib", "rlib"]
+# The cdylib is named libtangent_engine.so (what Android loads), same as the core crate: doctests collide.
+doctest = false
 
 [dependencies]
 tangent-engine = { path = "../tangent-engine" }
@@ -14,3 +16,4 @@ jni = "0.21.1"
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk = { version = "0.9", default-features = false, features = ["nativewindow", "api-level-26"] }
+ndk-sys = "0.6"

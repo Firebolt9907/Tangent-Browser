@@ -1,0 +1,64 @@
+package com.firebolt9907.tangentbrowser.engine.tangent.renderer
+
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import android.view.Surface
+import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
+import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient
+import com.firebolt9907.tangentbrowser.engine.tangent.ITangentRenderer
+import com.firebolt9907.tangentbrowser.engine.tangent.TangentEngineThread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * The website sandbox: hosts the Tangent engine (HTML/CSS/layout/paint and V8) in its own
+ * `android:isolatedProcess`. That process has no permissions, no network and no access to the
+ * app's data; a crash or exploit in parsing, script or rendering is confined to it, and the
+ * browser process survives (it sees the binder die and can reload the page).
+ *
+ * All page work is posted to the renderer's single engine thread; binder threads only enqueue.
+ */
+class TangentRendererService : Service() {
+    private val pages = HashMap<Int, RendererPage>() // engine thread only
+
+    private val binder = object : ITangentRenderer.Stub() {
+        override fun createPage(pageId: Int, client: ITangentPageClient) = post {
+            pages.put(pageId, RendererPage(assets, client))?.destroy()
+        }
+        override fun destroyPage(pageId: Int) = post { pages.remove(pageId)?.destroy() }
+        override fun loadDocument(pageId: Int, html: String, baseUrl: String?) = post { pages[pageId]?.load(html, baseUrl) }
+        override fun attachSurface(pageId: Int, surface: Surface, width: Int, height: Int, density: Float) = post {
+            pages[pageId]?.attachSurface(surface, width, height, density)
+        }
+        override fun detachSurface(pageId: Int) {
+            // Synchronous: the app is about to destroy this Surface. Bounded so a wedged renderer
+            // cannot hang the browser's UI thread.
+            val latch = CountDownLatch(1)
+            TangentEngineThread.post { pages[pageId]?.detachSurface(); latch.countDown() }
+            latch.await(500, TimeUnit.MILLISECONDS)
+        }
+        override fun scrollBy(pageId: Int, dy: Float) = post { pages[pageId]?.scrollBy(dy) }
+        override fun fling(pageId: Int, velocityY: Float) = post { pages[pageId]?.fling(velocityY) }
+        override fun stopFling(pageId: Int) = post { pages[pageId]?.stopFling() }
+        override fun tap(pageId: Int, x: Float, y: Float) = post { pages[pageId]?.tap(x, y) }
+        override fun setLifecycle(pageId: Int, lifecycle: Int) = post {
+            PageLifecycle.entries.getOrNull(lifecycle)?.let { pages[pageId]?.setLifecycle(it) }
+        }
+        override fun trimMemory(level: Int) = post { pages.values.forEach { it.trimMemory() } }
+    }
+
+    private fun post(block: () -> Unit) = TangentEngineThread.post(block)
+
+    override fun onBind(intent: Intent): IBinder = binder
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        post { pages.values.forEach { it.trimMemory() } }
+    }
+
+    override fun onDestroy() {
+        post { pages.values.forEach { it.destroy() }; pages.clear() }
+        super.onDestroy()
+    }
+}

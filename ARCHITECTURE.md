@@ -149,6 +149,10 @@ production browser still runs entirely on GeckoView via mozilla-components.
         └─────────────┬──────────────────────────────────────────┬─────────────────┘
              engine/gecko (adapter over                engine/tangent (Kotlin)
              concept-engine → GeckoView)               TangentEnginePage · TangentPageView
+                                                       URL policy · history · Surface · input
+                                                                  │ AIDL (ITangentRenderer) + Surface
+                                                       ── isolated process :tangent_renderer ──
+                                                       TangentRendererService · RendererPage
                                                        one "TangentEngine" Looper thread
                                                                   │ JNI (libtangent_engine.so)
                                                        engine/crates/tangent-engine (Rust)

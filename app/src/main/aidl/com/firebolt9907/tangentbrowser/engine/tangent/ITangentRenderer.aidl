@@ -1,0 +1,29 @@
+package com.firebolt9907.tangentbrowser.engine.tangent;
+
+import android.view.Surface;
+import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient;
+
+/**
+ * The sandboxed renderer process (TangentRendererService, android:isolatedProcess). It owns
+ * parsing, script (V8), layout and painting, and draws straight into the page's Surface. The app
+ * process owns navigation policy, history and documents; it never hands the renderer anything
+ * the URL policy has not approved.
+ *
+ * Calls are oneway (never block the UI thread on the renderer) except detachSurface, which must
+ * not return while the renderer could still draw into a Surface the app is destroying.
+ */
+interface ITangentRenderer {
+    oneway void createPage(int pageId, ITangentPageClient client);
+    oneway void destroyPage(int pageId);
+    /** Replace the page's document. baseUrl resolves links and packaged subresources. */
+    oneway void loadDocument(int pageId, String html, String baseUrl);
+    oneway void attachSurface(int pageId, in Surface surface, int width, int height, float density);
+    void detachSurface(int pageId);
+    oneway void scrollBy(int pageId, float dy);
+    oneway void fling(int pageId, float velocityY);
+    oneway void stopFling(int pageId);
+    oneway void tap(int pageId, float x, float y);
+    /** PageLifecycle ordinal. */
+    oneway void setLifecycle(int pageId, int lifecycle);
+    oneway void trimMemory(int level);
+}

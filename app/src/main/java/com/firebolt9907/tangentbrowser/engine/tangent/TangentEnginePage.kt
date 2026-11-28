@@ -1,6 +1,7 @@
 package com.firebolt9907.tangentbrowser.engine.tangent
 
 import android.content.res.AssetManager
+import android.util.Log
 import com.firebolt9907.tangentbrowser.engine.api.EnginePage
 import com.firebolt9907.tangentbrowser.engine.api.EnginePageObserver
 import com.firebolt9907.tangentbrowser.engine.api.NavigationState
@@ -8,178 +9,116 @@ import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
 import com.firebolt9907.tangentbrowser.engine.api.SecurityLevel
 import com.firebolt9907.tangentbrowser.engine.api.SessionHistory
 import java.util.UUID
-import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * A Tangent engine page. Public methods may be called from the main thread; all native state is
- * touched only on [TangentEngineThread] (fields marked "engine thread").
+ * App-process half of a Tangent page. It owns what must stay trusted — URL policy, history and
+ * reading documents — and drives the engine in the sandboxed renderer process
+ * ([TangentRendererConnection] → `TangentRendererService`). Main thread only.
  */
 internal class TangentEnginePage(
     private val assets: AssetManager,
+    private val renderer: TangentRendererConnection,
     override val isPrivate: Boolean,
 ) : EnginePage {
     override val id: String = UUID.randomUUID().toString()
-    @Volatile override var navigationState = NavigationState()
+    val pageId: Int = renderer.newPageId()
+    override var navigationState = NavigationState()
         private set
-    @Volatile override var lifecycle = PageLifecycle.FOREGROUND
+    override var lifecycle = PageLifecycle.FOREGROUND
         private set
-    private val observers = CopyOnWriteArraySet<EnginePageObserver>()
-
-    // ---- engine thread ----
-    private var handle = 0L
+    private val observers = LinkedHashSet<EnginePageObserver>()
     private val history = SessionHistory()
-    private var width = 1
-    private var height = 1
-    private var scale = 1f
-    /** Last loaded document, kept so a DISCARDED page can be restored without re-reading. */
-    private var lastHtml: String? = null
-    private var lastBase: String? = null
     private var closed = false
-    /** Set by the attached [TangentPageView] (engine thread) to schedule a vsync frame. */
-    var frameRequester: (() -> Unit)? = null
+    /** Document currently in the renderer, re-sent if the renderer process dies. */
+    private var current: Pair<String, String?>? = null
 
-    val nativeHandle: Long get() { TangentEngineThread.assertOnThread(); return handle }
+    private val client = object : ITangentPageClient.Stub() {
+        override fun onDocumentReady(title: String?) = renderer.postMain {
+            if (closed) return@postMain
+            history.current?.title = title.orEmpty()
+            publish(title.orEmpty())
+        }
+        override fun onLinkActivated(href: String?) = renderer.postMain {
+            if (!closed && href != null) navigate(href) { history.push(href) }
+        }
+        override fun onConsole(level: Int, text: String?) {
+            Log.println(when (level) { 2 -> Log.ERROR; 1 -> Log.WARN; else -> Log.INFO }, "TangentJS", text.orEmpty())
+        }
+    }
+
+    private val onRendererDeath: () -> Unit = {
+        if (!closed) {
+            observers.forEach { it.onLoadError(navigationState.url, "The page renderer stopped; reloading") }
+            // Android rebinds the service; re-create this page there and restore the document.
+            renderer.call { it.createPage(pageId, client) }
+            current?.let { (html, base) -> renderer.call { it.loadDocument(pageId, html, base) } }
+        }
+    }
+
+    init {
+        renderer.addDeathListener(onRendererDeath)
+        renderer.call { it.createPage(pageId, client) }
+    }
 
     override fun addObserver(observer: EnginePageObserver) { observers += observer }
     override fun removeObserver(observer: EnginePageObserver) { observers -= observer }
 
-    override fun load(url: String) = TangentEngineThread.post { navigate(url) { history.push(url) } }
+    override fun load(url: String) = navigate(url) { history.push(url) }
 
-    override fun loadData(html: String, baseUrl: String?) = TangentEngineThread.post {
-        if (closed) return@post
-        val url = baseUrl ?: "about:blank"
-        history.push(url)
-        setDocument(html, baseUrl)
+    override fun loadData(html: String, baseUrl: String?) {
+        if (closed) return
+        history.push(baseUrl ?: "about:blank")
+        send(html, baseUrl)
     }
 
     // History moves only once the target document has actually loaded, so a refused/missing
     // target leaves both the visible document and the history index where they were.
-    override fun goBack() = TangentEngineThread.post {
-        history.peek(-1)?.let { navigate(it.url) { history.back() } }
-    }
-    override fun goForward() = TangentEngineThread.post {
-        history.peek(+1)?.let { navigate(it.url) { history.forward() } }
-    }
-    override fun reload() = TangentEngineThread.post { history.current?.let { navigate(it.url) {} } }
+    override fun goBack() { history.peek(-1)?.let { navigate(it.url) { history.back() } } }
+    override fun goForward() { history.peek(+1)?.let { navigate(it.url) { history.forward() } } }
+    override fun reload() { history.current?.let { navigate(it.url) {} } }
     override fun stopLoading() = Unit // Loads are synchronous local reads; nothing to cancel yet.
 
     override fun setLifecycle(state: PageLifecycle) {
         lifecycle = state
-        TangentEngineThread.post {
-            if (closed) return@post
-            when (state) {
-                PageLifecycle.FOREGROUND -> {
-                    if (handle == 0L) lastHtml?.let { setDocument(it, lastBase, notify = false) }
-                    requestFrame()
-                    scheduleTimers()
-                }
-                PageLifecycle.BACKGROUND -> scheduleTimers() // re-arm at the throttled rate
-                PageLifecycle.FROZEN -> {
-                    TangentEngineThread.handler.removeCallbacks(timerRunnable)
-                    if (handle != 0L) TangentNative.nativeTrimMemory(handle)
-                }
-                PageLifecycle.DISCARDED -> destroyNative()
-            }
-        }
+        if (!closed) renderer.call { it.setLifecycle(pageId, state.ordinal) }
     }
 
-    override fun close() = TangentEngineThread.post {
+    override fun close() {
+        if (closed) return
         closed = true
-        destroyNative()
-        frameRequester = null
+        renderer.removeDeathListener(onRendererDeath)
+        renderer.call { it.destroyPage(pageId) }
         observers.clear()
     }
 
-    fun trimMemory() = TangentEngineThread.post { if (handle != 0L) TangentNative.nativeTrimMemory(handle) }
-
-    // ---- engine-thread internals ----
-
-    fun setViewport(w: Int, h: Int, s: Float) {
-        TangentEngineThread.assertOnThread()
-        width = w.coerceAtLeast(1); height = h.coerceAtLeast(1); scale = s
-        if (handle != 0L) TangentNative.nativeResize(handle, width, height, scale)
-        requestFrame()
-    }
-
-    /** Called by the view on tap; returns true if it triggered a navigation. */
-    fun tap(x: Float, y: Float): Boolean {
-        if (handle == 0L) return false
-        // Dispatches a click to page script first; a handler may mutate the DOM or preventDefault.
-        val href = TangentNative.nativeTap(handle, x, y)
-        afterScript()
-        if (href == null) return false
-        navigate(href) { history.push(href) }
-        return true
-    }
-
-    private val timerRunnable = Runnable {
-        if (handle == 0L || closed) return@Runnable
-        TangentNative.nativeRunTimers(handle)
-        afterScript()
-    }
-
-    /** After any script entry: surface console output, repaint if the DOM changed, re-arm timers. */
-    private fun afterScript() {
-        if (handle == 0L) return
-        TangentNative.nativeTakeConsole(handle)?.lineSequence()?.forEach { line ->
-            val level = line.substringBefore('\t')
-            val text = line.substringAfter('\t')
-            val priority = when (level) {
-                "error" -> android.util.Log.ERROR
-                "warn" -> android.util.Log.WARN
-                else -> android.util.Log.INFO
-            }
-            android.util.Log.println(priority, "TangentJS", text)
-        }
-        if (TangentNative.nativeNeedsFrame(handle)) requestFrame()
-        scheduleTimers()
-    }
-
-    private fun scheduleTimers() {
-        TangentEngineThread.handler.removeCallbacks(timerRunnable)
-        if (handle == 0L || closed) return
-        val delay = ScriptTimerPolicy.delayFor(lifecycle, TangentNative.nativeNextTimerMs(handle)) ?: return
-        TangentEngineThread.handler.postDelayed(timerRunnable, delay)
-    }
-
-    fun requestFrame() {
-        if (lifecycle == PageLifecycle.FOREGROUND) frameRequester?.invoke()
-    }
+    fun trimMemory(level: Int) = renderer.call { it.trimMemory(level) }
 
     /** Load [url]; [commitHistory] runs only if a document will replace the current one. */
     private fun navigate(url: String, commitHistory: () -> Unit) {
         if (closed) return
         when (val d = TangentUrlPolicy.decide(url)) {
-            is TangentUrlPolicy.Decision.Refused -> {
-                // Leave the current document in place and say why — never a silent blank page.
-                TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, d.reason) } }
-            }
+            // Leave the current document in place and say why — never a silent blank page.
+            is TangentUrlPolicy.Decision.Refused -> observers.forEach { it.onLoadError(url, d.reason) }
             TangentUrlPolicy.Decision.Blank -> {
                 commitHistory()
-                setDocument("<html></html>", null)
+                send("<html></html>", null)
             }
             is TangentUrlPolicy.Decision.Asset -> {
                 val html = try {
                     assets.open(d.assetPath).bufferedReader().use { it.readText() }
                 } catch (e: java.io.IOException) {
-                    TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, "Not found: ${d.assetPath}") } }
+                    observers.forEach { it.onLoadError(url, "Not found: ${d.assetPath}") }
                     return
                 }
                 commitHistory()
-                setDocument(html, url)
+                send(html, url)
             }
         }
     }
 
-    private fun setDocument(html: String, baseUrl: String?, notify: Boolean = true) {
-        destroyNative()
-        lastHtml = html; lastBase = baseUrl
-        handle = TangentNative.nativeCreate(html, baseUrl, width, height, scale)
-        val title = TangentNative.nativeTitle(handle).orEmpty()
-        history.current?.title = title
-        if (notify) publish(title)
-        requestFrame()
-        afterScript() // inline scripts ran during nativeCreate
+    private fun send(html: String, baseUrl: String?) {
+        current = html to baseUrl
+        renderer.call { it.loadDocument(pageId, html, baseUrl) }
     }
 
     private fun publish(title: String) {
@@ -194,14 +133,6 @@ internal class TangentEnginePage(
             security = if (url.startsWith(TangentUrlPolicy.ASSET_PREFIX)) SecurityLevel.LOCAL else SecurityLevel.UNKNOWN,
         )
         navigationState = state
-        TangentEngineThread.postMain { observers.forEach { it.onNavigationStateChanged(state) } }
-    }
-
-    private fun destroyNative() {
-        TangentEngineThread.handler.removeCallbacks(timerRunnable)
-        if (handle != 0L) {
-            TangentNative.nativeDestroy(handle)
-            handle = 0L
-        }
+        observers.forEach { it.onNavigationStateChanged(state) }
     }
 }

@@ -1278,7 +1278,7 @@ private fun AdvancedSettingsPage(
 @Composable
 private fun RenderingEngineChoice(haptics: com.firebolt9907.tangentbrowser.ui.TangentHaptics) {
     val context = LocalContext.current
-    val tangentAvailable = remember { com.firebolt9907.tangentbrowser.engine.tangent.TangentNative.isAvailable }
+    val tangentAvailable = remember { com.firebolt9907.tangentbrowser.engine.tangent.TangentNative.isPackaged(context) }
     var confirmTangent by remember { mutableStateOf(false) }
     // While this sheet is visible the Gecko browser is running, so the effective engine is Gecko.
     SettingsPicker(

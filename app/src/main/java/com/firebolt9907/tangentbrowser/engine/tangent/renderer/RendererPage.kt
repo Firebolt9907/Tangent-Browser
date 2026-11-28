@@ -1,0 +1,186 @@
+package com.firebolt9907.tangentbrowser.engine.tangent.renderer
+
+import android.content.res.AssetManager
+import android.util.Log
+import android.view.Choreographer
+import android.view.Surface
+import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
+import com.firebolt9907.tangentbrowser.engine.tangent.FlingAnimator
+import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient
+import com.firebolt9907.tangentbrowser.engine.tangent.ScriptTimerPolicy
+import com.firebolt9907.tangentbrowser.engine.tangent.TangentEngineThread
+import com.firebolt9907.tangentbrowser.engine.tangent.TangentNative
+
+/**
+ * One page inside the sandboxed renderer process. Everything here runs on [TangentEngineThread]
+ * (the renderer's only engine thread); the native handle never leaves it.
+ *
+ * Energy contract (unchanged from the in-process design): a Choreographer callback is posted only
+ * while the page has damage or a fling is running, and exactly one timer wakeup is pending at a
+ * time, scheduled by [ScriptTimerPolicy].
+ */
+internal class RendererPage(
+    private val assets: AssetManager,
+    private val client: ITangentPageClient,
+) {
+    private var handle = 0L
+    private var surface: Surface? = null
+    private var width = 1
+    private var height = 1
+    private var scale = 1f
+    private var lifecycle = PageLifecycle.FOREGROUND
+    private var lastHtml: String? = null
+    private var lastBase: String? = null
+    private var frameScheduled = false
+    private var surfaceBroken = false
+    private val fling = FlingAnimator()
+    private var lastFrameNanos = 0L
+    private val frameCallback = Choreographer.FrameCallback { doFrame(it) }
+    private val timerRunnable = Runnable { runTimers() }
+
+    fun load(html: String, baseUrl: String?) {
+        destroyNative()
+        lastHtml = html; lastBase = baseUrl
+        createNative()
+        client.safely { onDocumentReady(TangentNative.nativeTitle(handle).orEmpty()) }
+        afterScript() // inline scripts ran during nativeCreate
+        scheduleFrame()
+    }
+
+    fun attachSurface(s: Surface, w: Int, h: Int, density: Float) {
+        surface = s
+        surfaceBroken = false
+        width = w.coerceAtLeast(1); height = h.coerceAtLeast(1); scale = density
+        if (handle != 0L) TangentNative.nativeResize(handle, width, height, scale)
+        scheduleFrame()
+    }
+
+    fun detachSurface() {
+        surface = null
+        fling.cancel()
+    }
+
+    fun scrollBy(dy: Float) {
+        if (handle != 0L && TangentNative.nativeScrollBy(handle, 0f, dy)) scheduleFrame()
+    }
+
+    fun fling(velocityY: Float) {
+        fling.start(velocityY)
+        scheduleFrame()
+    }
+
+    fun stopFling() = fling.cancel()
+
+    fun tap(x: Float, y: Float) {
+        if (handle == 0L) return
+        val href = TangentNative.nativeTap(handle, x, y) // dispatches click to page script first
+        afterScript()
+        if (href != null) client.safely { onLinkActivated(href) }
+    }
+
+    fun setLifecycle(state: PageLifecycle) {
+        lifecycle = state
+        when (state) {
+            PageLifecycle.FOREGROUND -> {
+                if (handle == 0L && lastHtml != null) createNative()
+                scheduleFrame()
+                scheduleTimers()
+            }
+            PageLifecycle.BACKGROUND -> scheduleTimers()
+            PageLifecycle.FROZEN -> {
+                TangentEngineThread.handler.removeCallbacks(timerRunnable)
+                if (handle != 0L) TangentNative.nativeTrimMemory(handle)
+            }
+            PageLifecycle.DISCARDED -> destroyNative()
+        }
+    }
+
+    fun trimMemory() {
+        if (handle != 0L) TangentNative.nativeTrimMemory(handle)
+    }
+
+    fun destroy() {
+        destroyNative()
+        surface = null
+    }
+
+    // ---- internals ----
+
+    private fun createNative() {
+        handle = TangentNative.nativeCreate(lastHtml.orEmpty(), lastBase, width, height, scale, assets)
+    }
+
+    private fun destroyNative() {
+        TangentEngineThread.handler.removeCallbacks(timerRunnable)
+        fling.cancel()
+        if (handle != 0L) {
+            TangentNative.nativeDestroy(handle)
+            handle = 0L
+        }
+    }
+
+    private fun scheduleFrame() {
+        if (frameScheduled || surface == null || handle == 0L || surfaceBroken) return
+        if (lifecycle != PageLifecycle.FOREGROUND) return
+        frameScheduled = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private fun doFrame(frameTimeNanos: Long) {
+        frameScheduled = false
+        val s = surface ?: return
+        if (handle == 0L) return
+        if (fling.isActive) {
+            val dt = if (lastFrameNanos == 0L) 1f / 60f else ((frameTimeNanos - lastFrameNanos) / 1e9f).coerceIn(0f, 0.05f)
+            val delta = fling.step(dt)
+            // Stop at document edges instead of spinning vsync against a clamped scroll.
+            if (delta != 0f && !TangentNative.nativeScrollBy(handle, 0f, delta)) fling.cancel()
+        }
+        lastFrameNanos = if (fling.isActive) frameTimeNanos else 0L
+        if (TangentNative.nativeRenderToSurface(handle, s) == -2L) {
+            // Do not reschedule: damage is still pending, so re-checking would spin every vsync.
+            // The next attachSurface (surface change) or new damage retries.
+            Log.w(TAG, "surface render failed; retrying on next surface change or damage")
+            surfaceBroken = true
+            fling.cancel()
+            return
+        }
+        if (fling.isActive || TangentNative.nativeNeedsFrame(handle)) scheduleFrame()
+    }
+
+    private fun runTimers() {
+        if (handle == 0L) return
+        TangentNative.nativeRunTimers(handle)
+        afterScript()
+    }
+
+    /** After any script entry: forward console output, repaint if the DOM changed, re-arm timers. */
+    private fun afterScript() {
+        if (handle == 0L) return
+        TangentNative.nativeTakeConsole(handle)?.lineSequence()?.forEach { line ->
+            val level = when (line.substringBefore('\t')) { "error" -> 2; "warn" -> 1; else -> 0 }
+            client.safely { onConsole(level, line.substringAfter('\t')) }
+        }
+        if (TangentNative.nativeNeedsFrame(handle)) {
+            surfaceBroken = false
+            scheduleFrame()
+        }
+        TangentEngineThread.handler.removeCallbacks(timerRunnable)
+        val delay = ScriptTimerPolicy.delayFor(lifecycle, TangentNative.nativeNextTimerMs(handle)) ?: return
+        TangentEngineThread.handler.postDelayed(timerRunnable, delay)
+    }
+
+    private fun scheduleTimers() = afterScript()
+
+    private inline fun ITangentPageClient.safely(block: ITangentPageClient.() -> Unit) {
+        try {
+            block()
+        } catch (e: android.os.RemoteException) {
+            Log.w(TAG, "app side went away", e)
+        }
+    }
+
+    private companion object {
+        const val TAG = "TangentRenderer"
+    }
+}

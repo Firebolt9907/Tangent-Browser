@@ -11,16 +11,26 @@ import android.view.Surface
  * only caller and enforces this.
  */
 internal object TangentNative {
-    /** False when the library was not built into this APK (no Rust toolchain at build time). */
-    val isAvailable: Boolean = try {
+    // Loaded only where natives are called: the sandboxed renderer process. The browser process
+    // never maps the engine (or V8) into its address space.
+    init {
         System.loadLibrary("tangent_engine")
-        true
-    } catch (e: UnsatisfiedLinkError) {
-        Log.w("TangentEngine", "libtangent_engine.so not packaged: ${e.message}")
-        false
     }
 
-    @JvmStatic external fun nativeCreate(html: String, baseUrl: String?, width: Int, height: Int, scale: Float): Long
+    /**
+     * Whether this APK contains the engine (false when built without a Rust toolchain). Checks the
+     * packaged library without loading it, so it is safe to call from the browser process.
+     */
+    fun isPackaged(context: android.content.Context): Boolean {
+        val found = (context.classLoader as? dalvik.system.BaseDexClassLoader)?.findLibrary("tangent_engine") != null
+        if (!found) Log.w("TangentEngine", "libtangent_engine.so not packaged")
+        return found
+    }
+
+    /** [assets] resolves subresources (images, stylesheets) within the packaged test pages. */
+    @JvmStatic external fun nativeCreate(
+        html: String, baseUrl: String?, width: Int, height: Int, scale: Float, assets: android.content.res.AssetManager?,
+    ): Long
     @JvmStatic external fun nativeDestroy(handle: Long)
     @JvmStatic external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)
     @JvmStatic external fun nativeScrollBy(handle: Long, dx: Float, dy: Float): Boolean

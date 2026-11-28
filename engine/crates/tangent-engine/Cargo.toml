@@ -14,6 +14,8 @@ anyrender_vello_cpu.workspace = true
 kurbo = "0.13"
 peniko = "0.6"
 stylo = { version = "0.24", default-features = false }
+# Blitz depends on `image` with every format disabled; enable the web's common raster formats.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tangent-js = { path = "../tangent-js", optional = true }
 
 [features]

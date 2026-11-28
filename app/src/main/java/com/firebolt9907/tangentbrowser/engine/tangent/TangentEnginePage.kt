@@ -76,12 +76,21 @@ internal class TangentEnginePage(
         }
     }
 
+    /** Renderer deaths in the last [CRASH_WINDOW_MS]; two in a row stops automatic reloading. */
+    private val recentDeaths = ArrayDeque<Long>()
+
     private val onRendererDeath: () -> Unit = {
         if (!closed) {
-            observers.forEach { it.onLoadError(navigationState.url, "The page renderer stopped; reloading") }
-            // Android rebinds the service; re-create this page there and restore the document.
-            renderer.call { it.createPage(pageId, client) }
-            current?.let { (html, base, net) -> renderer.call { it.loadDocument(pageId, html, base, net) } }
+            val now = android.os.SystemClock.elapsedRealtime()
+            recentDeaths.addLast(now)
+            while (recentDeaths.isNotEmpty() && now - recentDeaths.first() > CRASH_WINDOW_MS) recentDeaths.removeFirst()
+            val reload = recentDeaths.size < MAX_CRASHES_IN_WINDOW
+            observers.forEach { it.onRendererCrashed(willReload = reload) }
+            if (reload) {
+                // Android rebinds the service; re-create this page there and restore the document.
+                renderer.call { it.createPage(pageId, client) }
+                current?.let { (html, base, net) -> renderer.call { it.loadDocument(pageId, html, base, net) } }
+            }
         }
     }
 
@@ -206,5 +215,10 @@ internal class TangentEnginePage(
         )
         navigationState = state
         observers.forEach { it.onNavigationStateChanged(state) }
+    }
+
+    private companion object {
+        const val CRASH_WINDOW_MS = 60_000L
+        const val MAX_CRASHES_IN_WINDOW = 2
     }
 }

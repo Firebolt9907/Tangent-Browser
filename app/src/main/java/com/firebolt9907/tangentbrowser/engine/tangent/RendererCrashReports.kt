@@ -1,0 +1,102 @@
+package com.firebolt9907.tangentbrowser.engine.tangent
+
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.content.FileProvider
+import java.io.File
+
+/**
+ * Collects why the sandboxed renderer process died, using Android's own process-exit records
+ * (ApplicationExitInfo, API 30+; native tombstones on API 31+), so a crash on a user's phone can be
+ * diagnosed without adb. Reports are written to `cache/shared/` (already exposed by the app's
+ * FileProvider for sharing) and contain only engine/process diagnostics — no page content.
+ */
+object RendererCrashReports {
+    private const val PROCESS_SUFFIX = ":tangent_renderer"
+
+    data class Report(val summary: String, val files: List<File>)
+
+    /** Build a report for the most recent renderer death, or null if the platform has none. */
+    fun latest(context: Context): Report? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val am = context.getSystemService(ActivityManager::class.java) ?: return null
+        val info = runCatching {
+            am.getHistoricalProcessExitReasons(context.packageName, 0, 16)
+                .firstOrNull { it.processName.endsWith(PROCESS_SUFFIX) }
+        }.getOrNull() ?: return null
+
+        val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val summary = buildString {
+            append("reason=").append(reasonName(info.reason))
+            append(" status=").append(info.status)
+            info.description?.takeIf { it.isNotBlank() }?.let { append(" description=").append(it) }
+        }
+        val text = File(dir, "tangent-renderer-crash.txt")
+        text.writeText(
+            buildString {
+                appendLine("Tangent renderer crash report")
+                appendLine("time=${info.timestamp} process=${info.processName} pid=${info.pid}")
+                appendLine(summary)
+                appendLine("importance=${info.importance} pss=${info.pss}KB rss=${info.rss}KB")
+                appendLine("device=${Build.MANUFACTURER} ${Build.MODEL} sdk=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.joinToString()}")
+                appendLine("build=${Build.FINGERPRINT}")
+                appendLine("app=${context.packageName}")
+            },
+        )
+        val files = mutableListOf(text)
+        // Native crashes carry a tombstone (protobuf) on API 31+: the signal, fault address and
+        // backtrace. Capped so a huge dump cannot fill the cache.
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                info.traceInputStream?.use { input ->
+                    val out = File(dir, "tangent-renderer-trace.bin")
+                    out.outputStream().use { o -> copyCapped(input, o, 4 * 1024 * 1024) }
+                    files += out
+                }
+            }
+        }
+        return Report(summary, files)
+    }
+
+    /** Share sheet for a report (e.g. to send it to the developer). */
+    fun shareIntent(context: Context, report: Report): Intent {
+        val uris = ArrayList(report.files.map {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", it)
+        })
+        return Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "application/octet-stream"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            putExtra(Intent.EXTRA_SUBJECT, "Tangent engine renderer crash")
+            putExtra(Intent.EXTRA_TEXT, report.summary)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    private fun copyCapped(input: java.io.InputStream, out: java.io.OutputStream, max: Int) {
+        val buf = ByteArray(64 * 1024)
+        var total = 0
+        while (total < max) {
+            val n = input.read(buf, 0, minOf(buf.size, max - total))
+            if (n < 0) break
+            out.write(buf, 0, n)
+            total += n
+        }
+    }
+
+    private fun reasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_CRASH -> "CRASH (Java)"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+        else -> "OTHER($reason)"
+    }
+}

@@ -77,6 +77,13 @@ interface EnginePageObserver {
 
     /** A load failed or was refused. Engines must report, never silently drop, a failure. */
     fun onLoadError(url: String, message: String) {}
+
+    /**
+     * The page's (sandboxed) renderer process died. [willReload] is false once it keeps crashing:
+     * the engine stops reloading to avoid a crash loop and the UI should offer a way out.
+     * Backends whose renderer crashes are handled elsewhere (Gecko) never call this.
+     */
+    fun onRendererCrashed(willReload: Boolean) {}
 }
 
 interface EnginePage {

@@ -122,6 +122,13 @@ class EnginePreviewActivity : ComponentActivity() {
             override fun onLoadError(url: String, message: String) {
                 Toast.makeText(this@EnginePreviewActivity, message, Toast.LENGTH_LONG).show()
             }
+            override fun onRendererCrashed(willReload: Boolean) {
+                if (willReload) {
+                    Toast.makeText(this@EnginePreviewActivity, "The page renderer stopped; reloading", Toast.LENGTH_SHORT).show()
+                } else {
+                    showRendererCrashDialog()
+                }
+            }
         })
         page = p
         pageView = v
@@ -132,6 +139,33 @@ class EnginePreviewActivity : ComponentActivity() {
                 if (page?.navigationState?.canGoBack == true) page?.goBack() else finish()
             }
         })
+    }
+
+    /** The renderer keeps crashing: stop retrying, and offer the crash report and a way out. */
+    private fun showRendererCrashDialog() {
+        if (isFinishing) return
+        val report = com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.latest(this)
+        val message = buildString {
+            append("The Tangent engine's renderer keeps crashing on this device, so it was not restarted again.")
+            report?.let { append("\n\n").append(it.summary) }
+            append("\n\nSharing the crash report helps fix it. It contains only engine diagnostics, no page content.")
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Renderer crashed")
+            .setMessage(message)
+            .apply {
+                if (report != null) {
+                    setPositiveButton("Share crash report") { _, _ ->
+                        startActivity(android.content.Intent.createChooser(
+                            com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.shareIntent(this@EnginePreviewActivity, report),
+                            "Share crash report",
+                        ))
+                    }
+                }
+            }
+            .setNegativeButton("Switch to Gecko") { _, _ -> switchToGecko() }
+            .setNeutralButton("Close", null)
+            .show()
     }
 
     private fun switchToGecko() {

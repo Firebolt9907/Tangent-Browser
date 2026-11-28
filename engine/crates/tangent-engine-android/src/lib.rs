@@ -49,6 +49,7 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     assets: JObject,
     host_fetched: jboolean,
 ) -> jlong {
+    install_panic_hook();
     let html = opt_string(&mut env, &html).unwrap_or_default();
     let base = opt_string(&mut env, &base_url);
     let vp = ViewportSize::new(width.max(1) as u32, height.max(1) as u32, scale);
@@ -429,5 +430,44 @@ mod surface {
     use super::*;
     pub fn render(_env: JNIEnv, _p: &mut Page, _surface: JObject) -> jlong {
         -2
+    }
+}
+
+/// Panics abort the renderer (`panic = "abort"`). Before that happens, write the panic message to
+/// logcat and register it as the process abort message, so it appears in the crash tombstone that
+/// the browser's crash report (RendererCrashReports) captures — diagnosable without adb.
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let default = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let msg = format!("tangent-engine panic: {info}");
+            platform_log::abort_message(&msg);
+            default(info);
+        }));
+    });
+}
+
+#[cfg(target_os = "android")]
+mod platform_log {
+    use std::ffi::{c_char, c_int, CString};
+    unsafe extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+        fn android_set_abort_message(msg: *const c_char);
+    }
+    pub fn abort_message(msg: &str) {
+        let Ok(c) = CString::new(msg.replace('\0', " ")) else { return };
+        // SAFETY: valid NUL-terminated strings; liblog copies them. ANDROID_LOG_FATAL = 7.
+        unsafe {
+            __android_log_write(7, c"TangentEngine".as_ptr(), c.as_ptr());
+            android_set_abort_message(c.as_ptr());
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+mod platform_log {
+    pub fn abort_message(msg: &str) {
+        eprintln!("{msg}");
     }
 }

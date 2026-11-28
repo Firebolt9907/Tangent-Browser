@@ -426,6 +426,7 @@ val buildTangentEngine by tasks.registering {
     description = "Cross-compile engine/crates/tangent-engine-android with cargo-ndk."
     val engineDir = rootProject.layout.projectDirectory.dir("engine").asFile
     val outDir = tangentEngineJniLibs.get().asFile
+    val symbolsDir = layout.buildDirectory.dir("tangentEngineSymbols").get().asFile
     val abis = tangentAbis
     val sdkDir = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
         ?: rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
@@ -467,6 +468,16 @@ val buildTangentEngine by tasks.registering {
                 outDir.mkdirs()
                 logger.warn("[tangent-engine] cargo ndk failed; APK will not contain the engine.\n${log.readText().takeLast(4000)}")
             } else {
+                // Ship stripped (V8 makes the symbol table ~25 MB); keep unstripped copies beside the
+                // build for symbolicating crash stacks.
+                val strip = ndkDir?.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip")
+                if (strip != null && strip.canExecute()) {
+                    outDir.walkTopDown().filter { it.name == "libtangent_engine.so" }.forEach { so ->
+                        val keep = File(symbolsDir, so.parentFile.name).apply { mkdirs() }
+                        so.copyTo(File(keep, so.name), overwrite = true)
+                        ProcessBuilder(strip.path, "--strip-unneeded", so.path).inheritIO().start().waitFor()
+                    }
+                }
                 logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
             }
         } catch (e: Exception) {

@@ -103,3 +103,35 @@ impl HostNetState {
         }
     }
 }
+
+/// One classic script in document order.
+pub(crate) enum ScriptSlot {
+    /// Source (or a reason it cannot run), plus the URL for external scripts.
+    Ready(Result<String, String>, Option<String>),
+    /// External script still being fetched.
+    Pending(String, Arc<std::sync::Mutex<Option<Result<String, String>>>>),
+}
+
+impl ScriptSlot {
+    /// `(source-or-error, external url)` if this script can run now.
+    pub(crate) fn take_ready(&self) -> Option<(Result<String, String>, Option<String>)> {
+        match self {
+            ScriptSlot::Ready(r, url) => Some((r.clone(), url.clone())),
+            ScriptSlot::Pending(url, cell) => {
+                let r = cell.lock().unwrap().clone()?;
+                Some((r.map_err(|e| format!("Failed to load script {url}: {e}")), Some(url.clone())))
+            }
+        }
+    }
+}
+
+pub(crate) struct ScriptFetch(pub(crate) Arc<std::sync::Mutex<Option<Result<String, String>>>>);
+
+impl NetHandler for ScriptFetch {
+    fn bytes(self: Box<Self>, _url: String, bytes: Bytes) {
+        *self.0.lock().unwrap() = Some(Ok(String::from_utf8_lossy(&bytes).into_owned()));
+    }
+    fn error(self: Box<Self>, _url: String, error: String) {
+        *self.0.lock().unwrap() = Some(Err(error));
+    }
+}

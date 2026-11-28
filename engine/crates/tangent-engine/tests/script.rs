@@ -95,3 +95,50 @@ fn script_errors_reach_the_host_console() {
     assert_eq!(c[0], ("warn".into(), "careful".into()));
     assert!(c[1].0 == "error" && c[1].1.contains("ReferenceError"), "{c:?}");
 }
+
+mod external {
+    use std::sync::Arc;
+    use tangent_engine::{Page, ViewportSize};
+
+    const HTML: &str = r#"<html><body>
+        <script>window.log = ['inline1']; addEventListener('load', () => log.push('load'));
+                document.addEventListener('DOMContentLoaded', () => log.push('dcl'));</script>
+        <script src="a.js"></script>
+        <script>log.push('inline2')</script>
+        <script src="b.js"></script>
+        </body></html>"#;
+
+    #[test]
+    fn packaged_external_scripts_run_in_document_order() {
+        let loader: Arc<dyn tangent_engine::ResourceLoader> = Arc::new(|url: &str| match url {
+            "https://site.test/a.js" => Ok(b"log.push('a')".to_vec()),
+            "https://site.test/b.js" => Ok(b"log.push('b')".to_vec()),
+            _ => Err("no".into()),
+        });
+        let mut p = Page::load_html_with(HTML, Some("https://site.test/"), ViewportSize::new(10, 10, 1.0), Some(loader));
+        assert_eq!(p.eval("log.join()").unwrap(), "inline1,a,inline2,b,dcl,load");
+    }
+
+    #[test]
+    fn host_fetched_scripts_wait_for_earlier_ones_even_if_they_arrive_out_of_order() {
+        let mut p = Page::load_html_host_fetched(HTML, Some("https://site.test/"), ViewportSize::new(10, 10, 1.0));
+        assert_eq!(p.eval("log.join()").unwrap(), "inline1", "blocked on a.js");
+        let reqs = p.take_resource_requests();
+        let id = |name: &str| reqs.iter().find(|(_, u)| u.ends_with(name)).unwrap().0;
+        p.deliver_resource(id("b.js"), Ok(b"log.push('b')".to_vec()));
+        assert_eq!(p.eval("log.join()").unwrap(), "inline1", "b.js must not jump ahead of a.js");
+        p.deliver_resource(id("a.js"), Ok(b"log.push('a')".to_vec()));
+        assert_eq!(p.eval("log.join()").unwrap(), "inline1,a,inline2,b,dcl,load");
+    }
+
+    #[test]
+    fn failed_scripts_are_reported_and_do_not_block_the_rest() {
+        let mut p = Page::load_html_host_fetched(HTML, Some("https://site.test/"), ViewportSize::new(10, 10, 1.0));
+        let reqs = p.take_resource_requests();
+        for (id, url) in reqs {
+            if url.ends_with("a.js") { p.deliver_resource(id, Err("HTTP 500".into())) } else { p.deliver_resource(id, Ok(b"log.push('b')".to_vec())) }
+        }
+        assert_eq!(p.eval("log.join()").unwrap(), "inline1,inline2,b,dcl,load");
+        assert!(p.take_console().iter().any(|(l, t)| l == "warn" && t.contains("a.js") && t.contains("500")));
+    }
+}

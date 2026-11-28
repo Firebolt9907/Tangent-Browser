@@ -24,10 +24,11 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | CSS `background-image: url(…)` | tested | |
 | `<link rel=stylesheet>` (and images it references) | tested | Bounded re-resolve while referenced resources keep arriving. `@import` / `@font-face` untested. |
 | Missing subresources | tested | Reported to the page console, never silently faked. |
-| Network documents + subresources (`http:`, `https:`) | works | Fetched by the browser-process broker (`TangentFetcher`, platform TLS, manual redirects re-checked against policy, 32 MiB cap); delivered to the sandboxed renderer as file descriptors. Engine side tested (`host_fetched_*`); not yet exercised on a device. **No cookies, no HTTP cache, no `fetch`/XHR**, no external `<script src>` yet — many script-heavy sites will not work. |
+| Network documents + subresources (`http:`, `https:`) | works | Fetched by the browser-process broker (`TangentFetcher`, platform TLS, manual redirects re-checked against policy, 32 MiB cap); delivered to the sandboxed renderer as file descriptors. Engine side tested (`host_fetched_*`); not yet exercised on a device. **No cookies, no HTTP cache, no `fetch`/XHR, no module scripts** — many script-heavy sites will not work. |
 | JavaScript language (ES2025+, WebAssembly) | works | V8 152 (host prebuilt; Android built from source). `Temporal` is **not** available on Android builds (see DECISIONS D3). `javascript:` URLs refused. |
 | Inline classic `<script>` | tested | Run in document order after parsing (not interleaved with parsing: `document.write` is unsupported). |
-| External `<script src>` / module scripts | no | Reported to the console, not run (no network yet). |
+| External classic `<script src>` | tested | Fetched like other subresources (broker on network pages); executed in document order once all earlier scripts are available (defer-like: never interleaved with parsing). `async` is treated the same. Failures reported, later scripts still run. |
+| Module scripts (`type=module`) | no | Reported to the console, not run. |
 | DOM: Node/Element/Text/Document, selectors, attributes, classList, dataset | tested | JS prelude over native primitives (`engine/crates/tangent-js`). |
 | `innerHTML` / `outerHTML`, `createElement`, append/insert/remove | tested | |
 | Inline `style` (`el.style.x`, `setProperty`, `cssText`) | tested | Computed style (`getComputedStyle`) not yet. |

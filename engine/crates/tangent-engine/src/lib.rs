@@ -91,6 +91,13 @@ pub struct Page {
     console: Vec<(String, String)>,
     load_stats: Option<std::sync::Arc<resources::LoadStats>>,
     host_net: Option<std::sync::Arc<resources::HostNetState>>,
+    /// The document's net provider, reused to fetch external scripts.
+    net: Option<std::sync::Arc<dyn blitz_traits::net::NetProvider>>,
+    /// Classic scripts waiting to run in document order (external ones until they arrive).
+    #[cfg(feature = "js")]
+    script_queue: std::collections::VecDeque<resources::ScriptSlot>,
+    #[cfg(feature = "js")]
+    load_events_fired: bool,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -161,6 +168,8 @@ impl Page {
             Ok(false) => {}
             Err(msg) => self.console.push(("warn".to_owned(), msg)),
         }
+        #[cfg(feature = "js")]
+        self.pump_scripts();
     }
 
     fn build(
@@ -169,6 +178,7 @@ impl Page {
         viewport: ViewportSize,
         net_provider: Option<std::sync::Arc<dyn blitz_traits::net::NetProvider>>,
     ) -> Self {
+        let net_provider_for_scripts = net_provider.clone();
         let config = DocumentConfig {
             net_provider,
             viewport: Some(blitz_viewport(viewport)),
@@ -193,6 +203,11 @@ impl Page {
             console: Vec::new(),
             load_stats: None,
             host_net: None,
+            net: net_provider_for_scripts,
+            #[cfg(feature = "js")]
+            script_queue: Default::default(),
+            #[cfg(feature = "js")]
+            load_events_fired: false,
         }
     }
 
@@ -409,7 +424,9 @@ impl Page {
     }
 
     /// Start the script runtime only if the document has scripts: static pages never pay for a
-    /// V8 context (memory) or script execution (energy).
+    /// V8 context (memory) or script execution (energy). External scripts are requested through
+    /// the document's net provider and run in document order as they arrive (like `defer`);
+    /// `DOMContentLoaded`/`load` fire after the last one.
     #[cfg(feature = "js")]
     fn start_scripts(&mut self) {
         let has_scripts = self.doc.borrow().query_selector("script").ok().flatten().is_some();
@@ -417,9 +434,44 @@ impl Page {
             return;
         }
         let url = self.doc.borrow().base_url().to_string();
-        let mut host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
-        host.run_document_scripts();
+        let host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
+        let doc_id = self.doc.borrow().id();
+        for s in host.document_scripts() {
+            let slot = match s {
+                tangent_js::DocScript::Inline(text) => resources::ScriptSlot::Ready(Ok(text), None),
+                tangent_js::DocScript::Unsupported(why) => resources::ScriptSlot::Ready(Err(why), None),
+                tangent_js::DocScript::External(src) => match (&self.net, blitz_traits::net::Url::parse(&src)) {
+                    (Some(net), Ok(u)) => {
+                        let cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+                        net.fetch(doc_id, blitz_traits::net::Request::get(u), Box::new(resources::ScriptFetch(cell.clone())));
+                        resources::ScriptSlot::Pending(src, cell)
+                    }
+                    _ => resources::ScriptSlot::Ready(Err(format!("External script not loaded: {src}")), None),
+                },
+            };
+            self.script_queue.push_back(slot);
+        }
         self.script = Some(host);
+        self.pump_scripts();
+    }
+
+    /// Run queued scripts from the front while they are ready; fire load events at the end.
+    #[cfg(feature = "js")]
+    fn pump_scripts(&mut self) {
+        let Some(host) = self.script.as_mut() else { return };
+        while let Some(front) = self.script_queue.front() {
+            let Some((result, url)) = front.take_ready() else { break }; // still downloading
+            self.script_queue.pop_front();
+            match (result, url) {
+                (Ok(src), None) => { let _ = host.eval(&src); }
+                (Ok(src), Some(url)) => { let _ = host.eval_external(&src, &url); }
+                (Err(why), _) => self.console.push(("warn".to_owned(), why)),
+            }
+        }
+        if self.script_queue.is_empty() && !self.load_events_fired {
+            self.load_events_fired = true;
+            host.fire_load_events();
+        }
         self.after_script();
     }
 

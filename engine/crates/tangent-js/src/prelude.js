@@ -53,7 +53,9 @@
     constructor(type, init = {}) { super(type, init); this.detail = init.detail ?? null; }
   }
 
-  const keyOf = (t) => (t === global ? 'window' : t[ID]);
+  // Unqualified calls (`addEventListener('load', f)` in page script) arrive with `this` undefined
+  // because the prelude is strict; browsers treat those as the window.
+  const keyOf = (t) => (t == null || t === global ? 'window' : t[ID]);
   class EventTarget {
     addEventListener(type, fn, opts) {
       if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
@@ -72,7 +74,7 @@
       if (i >= 0) list.splice(i, 1);
     }
     dispatchEvent(ev) {
-      dispatch(this, ev);
+      dispatch(this ?? global, ev);
       return !ev.defaultPrevented;
     }
   }
@@ -82,7 +84,7 @@
     ev.currentTarget = target;
     if (list) {
       for (const l of list.slice()) {
-        if (l.once) target.removeEventListener(ev.type, l.fn);
+        if (l.once) EventTarget.prototype.removeEventListener.call(target, ev.type, l.fn);
         try {
           if (typeof l.fn === 'function') l.fn.call(target, ev); else l.fn.handleEvent(ev);
         } catch (e) {

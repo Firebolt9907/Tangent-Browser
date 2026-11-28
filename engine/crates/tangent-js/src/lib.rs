@@ -27,6 +27,16 @@ pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const PRELUDE: &str = include_str!("prelude.js");
 
+/// A `<script>` element, classified.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DocScript {
+    Inline(String),
+    /// Absolute URL of a classic external script.
+    External(String),
+    /// Not executed, with the reason (reported to the console, never skipped silently).
+    Unsupported(String),
+}
+
 /// A console message produced by page script (or an uncaught exception).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConsoleMessage {
@@ -111,44 +121,64 @@ impl ScriptHost {
         })
     }
 
-    /// Run the document's classic inline `<script>`s in tree order, then fire `DOMContentLoaded`
-    /// and `load`. External (`src`) and module scripts are not supported yet and are reported to
-    /// the console instead of being skipped silently.
+/// Run the document's scripts: inline ones only (external scripts need a loader — the engine's
+    /// `Page` drives [`document_scripts`](Self::document_scripts) itself), then fire
+    /// `DOMContentLoaded` and `load`.
     pub fn run_document_scripts(&mut self) {
-        let scripts: Vec<(Option<String>, Option<String>, String)> = {
-            let doc = self.state.doc.borrow();
-            let base: &BaseDocument = &doc;
-            base.query_selector_all("script")
-                .map(|ids| {
-                    ids.iter()
-                        .filter_map(|&id| {
-                            let node = base.get_node(id)?;
-                            let el = node.element_data()?;
-                            Some((
-                                el.attr(local_name!("src")).map(str::to_owned),
-                                el.attr(local_name!("type")).map(str::to_owned),
-                                node.text_content(),
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        for (src, ty, text) in scripts {
-            let ty = ty.unwrap_or_default().to_ascii_lowercase();
-            if !(ty.is_empty() || ty.contains("javascript") || ty == "module") {
-                continue; // Data blocks (application/json, text/template, …) are not scripts.
+        for s in self.document_scripts() {
+            match s {
+                DocScript::Inline(text) => {
+                    let _ = self.eval(&text);
+                }
+                DocScript::External(src) => self.report("warn", format!("External script not loaded: {src}")),
+                DocScript::Unsupported(why) => self.report("warn", why),
             }
-            if let Some(src) = src {
-                self.report("warn", format!("External scripts are not supported yet: {src}"));
-                continue;
-            }
-            if ty == "module" {
-                self.report("warn", "Module scripts are not supported yet".into());
-                continue;
-            }
-            let _ = self.eval(&text);
         }
+        self.fire_load_events();
+    }
+
+    /// The document's `<script>` elements in tree order, classified. Data blocks
+    /// (`application/json`, templates, …) are not scripts and are omitted.
+    pub fn document_scripts(&self) -> Vec<DocScript> {
+        let doc = self.state.doc.borrow();
+        let base: &BaseDocument = &doc;
+        let Ok(ids) = base.query_selector_all("script") else { return vec![] };
+        ids.iter()
+            .filter_map(|&id| {
+                let node = base.get_node(id)?;
+                let el = node.element_data()?;
+                let ty = el.attr(local_name!("type")).unwrap_or("").trim().to_ascii_lowercase();
+                let src = el.attr(local_name!("src")).map(str::to_owned);
+                if !(ty.is_empty() || ty.contains("javascript") || ty == "module") {
+                    return None;
+                }
+                if ty == "module" {
+                    return Some(DocScript::Unsupported(format!(
+                        "Module scripts are not supported yet{}",
+                        src.as_deref().map(|s| format!(": {s}")).unwrap_or_default()
+                    )));
+                }
+                Some(match src {
+                    Some(src) => DocScript::External(base.base_url().join(&src).map(|u| u.to_string()).unwrap_or(src)),
+                    None => DocScript::Inline(node.text_content()),
+                })
+            })
+            .collect()
+    }
+
+    /// Evaluate a script fetched from `url` (named in error messages).
+    pub fn eval_external(&mut self, source: &str, url: &str) -> Result<String, String> {
+        self.eval(source).map_err(|e| {
+            let msg = format!("{e} [{url}]");
+            if let Some(last) = self.state.console.borrow_mut().last_mut() {
+                last.text = msg.clone();
+            }
+            msg
+        })
+    }
+
+    /// Fire `DOMContentLoaded` then `load` (after all scripts have run).
+    pub fn fire_load_events(&mut self) {
         self.call_hook("lifecycle", |s| vec![v8::String::new(s, "DOMContentLoaded").unwrap().into()]);
         self.call_hook("lifecycle", |s| vec![v8::String::new(s, "load").unwrap().into()]);
     }

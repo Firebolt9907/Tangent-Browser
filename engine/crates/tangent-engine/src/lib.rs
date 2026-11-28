@@ -192,7 +192,7 @@ impl Page {
             #[cfg(feature = "js")]
             script: None,
             doc,
-            renderer: VelloCpuImageRenderer::new(viewport.width, viewport.height),
+            renderer: new_renderer(viewport.width, viewport.height),
             strip_renderer: None,
             viewport,
             damage: Damage::ALL,
@@ -598,7 +598,7 @@ impl Page {
         let mut doc = self.doc.borrow_mut();
         let saved = doc.viewport_scroll();
         doc.set_viewport_scroll(blitz_dom::Point { x: saved.x, y: saved.y + top as f64 / scale as f64 });
-        let strip = self.strip_renderer.get_or_insert_with(|| VelloCpuImageRenderer::new(width, n as u32));
+        let strip = self.strip_renderer.get_or_insert_with(|| new_renderer(width, n as u32));
         strip.resize(width, n as u32);
         paint_rows(strip, &mut doc, scale, width, n as u32, &mut self.frame[top * row..(top + n) * row]);
         doc.set_viewport_scroll(saved);
@@ -674,6 +674,26 @@ fn has_viewport_anchored_content(doc: &BaseDocument) -> bool {
         })
     })
 }
+
+/// Rasteriser with glyph caching configured. `TANGENT_GLYPH_CACHE=0|1` overrides the default for
+/// A/B benchmarking (see BENCHMARKS.md); the default is the measured winner.
+fn new_renderer(width: u32, height: u32) -> VelloCpuImageRenderer {
+    let mut r = VelloCpuImageRenderer::new(width, height);
+    r.set_glyph_caching(glyph_caching());
+    r
+}
+
+fn glyph_caching() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("TANGENT_GLYPH_CACHE").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => GLYPH_CACHING_DEFAULT,
+    })
+}
+
+/// Off until measured (vello's atlas caching is marked experimental upstream).
+const GLYPH_CACHING_DEFAULT: bool = false;
 
 fn blitz_viewport(v: ViewportSize) -> Viewport {
     Viewport::new(v.width, v.height, v.scale, ColorScheme::Light)

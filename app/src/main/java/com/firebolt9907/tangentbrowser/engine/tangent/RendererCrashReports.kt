@@ -20,6 +20,20 @@ object RendererCrashReports {
 
     data class Report(val summary: String, val files: List<File>)
 
+    private const val STACK_FILE = "tangent-renderer-stack.txt"
+
+    /** Called (on a binder thread) with the stack the dying renderer sent us. */
+    fun recordJavaCrash(context: Context, threadName: String, stack: String) {
+        runCatching {
+            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+            File(dir, STACK_FILE).writeText("thread=$threadName time=${System.currentTimeMillis()}\n$stack")
+        }
+    }
+
+    /** First line of the forwarded Java stack (the exception), if one was received. */
+    private fun stackFile(context: Context): File? =
+        File(File(context.cacheDir, "shared"), STACK_FILE).takeIf { it.isFile && it.length() > 0 }
+
     /** Build a report for the most recent renderer death, or null if the platform has none. */
     fun latest(context: Context): Report {
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
@@ -39,7 +53,11 @@ object RendererCrashReports {
                     "No exit record available from Android (sdk=${Build.VERSION.SDK_INT}).\n" +
                     deviceLines(context),
             )
-            return Report("no exit record from Android", listOf(text))
+            val stack = stackFile(context)
+            return Report(
+                "no exit record from Android" + (stack?.let { "\n" + exceptionLine(it) } ?: ""),
+                listOfNotNull(text, stack),
+            )
         }
         val summary = buildString {
             append("reason=").append(reasonName(info.reason))
@@ -57,6 +75,7 @@ object RendererCrashReports {
             },
         )
         val files = mutableListOf(text)
+        stackFile(context)?.let { files += it }
         // Native crashes carry a tombstone (protobuf) on API 31+: the signal, fault address and
         // backtrace. Capped so a huge dump cannot fill the cache.
         if (Build.VERSION.SDK_INT >= 31) {
@@ -68,7 +87,8 @@ object RendererCrashReports {
                 }
             }
         }
-        return Report(summary, files)
+        val exception = stackFile(context)?.let { exceptionLine(it) }
+        return Report(if (exception != null) "$summary\n$exception" else summary, files)
     }
 
     private fun deviceLines(context: Context): String =
@@ -88,6 +108,9 @@ object RendererCrashReports {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
+
+    private fun exceptionLine(f: File): String =
+        runCatching { f.useLines { lines -> lines.drop(1).firstOrNull().orEmpty() } }.getOrDefault("")
 
     private fun copyCapped(input: java.io.InputStream, out: java.io.OutputStream, max: Int) {
         val buf = ByteArray(64 * 1024)

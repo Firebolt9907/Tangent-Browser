@@ -27,10 +27,18 @@ internal class TangentRendererConnection(context: Context) {
     private val deathListeners = LinkedHashSet<() -> Unit>()
     private var nextPageId = 1
 
+    private val crashSink = object : ITangentCrashSink.Stub() {
+        override fun onRendererCrash(threadName: String?, stackTrace: String?) {
+            Log.e(TAG, "renderer crashed on thread $threadName:\n$stackTrace")
+            RendererCrashReports.recordJavaCrash(appContext, threadName.orEmpty(), stackTrace.orEmpty())
+        }
+    }
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             val r = ITangentRenderer.Stub.asInterface(service)
             renderer = r
+            runCatching { r.setCrashSink(crashSink) }
             binding = false
             while (pending.isNotEmpty()) dispatch(r, pending.removeFirst())
         }

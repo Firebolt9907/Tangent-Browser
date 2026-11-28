@@ -2,6 +2,7 @@ package com.firebolt9907.tangentbrowser.engine.tangent;
 
 import android.os.ParcelFileDescriptor;
 import android.os.SharedMemory;
+import com.firebolt9907.tangentbrowser.engine.tangent.ITangentCrashSink;
 import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient;
 
 /**
@@ -14,6 +15,8 @@ import com.firebolt9907.tangentbrowser.engine.tangent.ITangentPageClient;
  * not return while the renderer could still draw into a Surface the app is destroying.
  */
 interface ITangentRenderer {
+    /** Where to send the stack of an uncaught exception (see ITangentCrashSink). */
+    oneway void setCrashSink(ITangentCrashSink sink);
     oneway void createPage(int pageId, ITangentPageClient client);
     oneway void destroyPage(int pageId);
     /**

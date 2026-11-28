@@ -21,7 +21,22 @@ import java.util.concurrent.TimeUnit
 class TangentRendererService : Service() {
     private val pages = HashMap<Int, RendererPage>() // engine thread only
 
+    override fun onCreate() {
+        super.onCreate()
+        // Forward any uncaught exception (on any renderer thread) to the browser before dying.
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { crashSink?.onRendererCrash(thread.name, android.util.Log.getStackTraceString(error)) }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    @Volatile private var crashSink: com.firebolt9907.tangentbrowser.engine.tangent.ITangentCrashSink? = null
+
     private val binder = object : ITangentRenderer.Stub() {
+        override fun setCrashSink(sink: com.firebolt9907.tangentbrowser.engine.tangent.ITangentCrashSink?) {
+            crashSink = sink
+        }
         override fun createPage(pageId: Int, client: ITangentPageClient?) = post {
             if (client != null) pages.put(pageId, RendererPage(assets, client))?.destroy()
         }

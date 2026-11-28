@@ -1306,8 +1306,7 @@ private fun RenderingEngineChoice(haptics: com.firebolt9907.tangentbrowser.ui.Ta
             text = {
                 Text(
                     "Tangent's own engine is an early experiment. It can only show the built-in test " +
-                        "pages: no JavaScript, no internet, no tabs, sync or extensions, and no security " +
-                        "sandbox yet.\n\nYour Gecko tabs and data are kept. You can switch back at any time " +
+                        "pages: no internet, no tabs, sync or extensions, and no security sandbox yet.\n\nYour Gecko tabs and data are kept. You can switch back at any time " +
                         "with \"Switch to Gecko\" at the top of the Tangent browser.",
                 )
             },

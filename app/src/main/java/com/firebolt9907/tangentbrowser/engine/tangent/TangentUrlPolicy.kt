@@ -1,8 +1,9 @@
 package com.firebolt9907.tangentbrowser.engine.tangent
 
 /**
- * Which URLs the experimental Tangent engine will load. It has no network stack, no JavaScript
- * and no sandbox yet (SECURITY.md), so it accepts only content packaged with the app. Everything
+ * Which URLs the experimental Tangent engine will load. It has no network stack and no sandbox
+ * yet (SECURITY.md), so it accepts only content packaged with the app — page JavaScript (V8)
+ * therefore only ever runs code we ship. Everything
  * else is refused with a reason that is shown to the user — never silently rendered blank.
  * Pure Kotlin for JVM tests.
  */

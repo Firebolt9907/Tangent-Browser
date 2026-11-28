@@ -445,7 +445,9 @@ val buildTangentEngine by tasks.registering {
         // ship — a JNI signature mismatch would only surface as an UnsatisfiedLinkError at call time.
         outDir.deleteRecursively()
         outDir.mkdirs()
-        val cmd = mutableListOf("cargo", "ndk", "-P", "26", "-o", outDir.path)
+        // The wrapper builds V8 from source for Android (no upstream prebuilts); the first build per
+        // ABI takes hours, later ones reuse engine/target. RUSTY_V8_ARCHIVE skips it entirely.
+        val cmd = mutableListOf("bash", File(engineDir, "tools/v8-android/cargo-ndk.sh").path, "-P", "26", "-o", outDir.path)
         abis.forEach { cmd += listOf("-t", it) }
         cmd += listOf("build", "--release", "-p", "tangent-engine-android")
         val log = File(temporaryDir, "cargo-ndk.log")
@@ -454,7 +456,7 @@ val buildTangentEngine by tasks.registering {
             val pb = ProcessBuilder(cmd).directory(engineDir).redirectErrorStream(true).redirectOutput(log)
             if (ndkDir != null) pb.environment()["ANDROID_NDK_HOME"] = ndkDir.path
             val proc = pb.start()
-            val finished = proc.waitFor(30, TimeUnit.MINUTES)
+            val finished = proc.waitFor(6, TimeUnit.HOURS)
             if (!finished) proc.destroyForcibly()
             if (!finished || proc.exitValue() != 0) {
                 outDir.deleteRecursively()

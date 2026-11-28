@@ -141,6 +141,40 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     unsafe { page(handle) }.trim_memory();
 }
 
+/// Milliseconds until the next script timer is due, or `-1` when none is pending (schedule nothing).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeNextTimerMs(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jni::sys::jdouble {
+    unsafe { page(handle) }.next_timer_ms().unwrap_or(-1.0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeRunTimers(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    unsafe { page(handle) }.run_timers();
+}
+
+/// Page console output since the last call, one `level\ttext` entry per line, or null if none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeTakeConsole(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let msgs = unsafe { page(handle) }.take_console();
+    if msgs.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let joined = msgs.iter().map(|(l, t)| format!("{l}\t{}", t.replace('\n', " "))).collect::<Vec<_>>().join("\n");
+    new_jstring(&mut env, Some(joined))
+}
+
 /// Render into an `android.view.Surface` if the page has damage. Returns the frame's total
 /// engine time in microseconds, `-1` when there was nothing to draw (no buffer was dequeued,
 /// so the compositor does no work either), or `-2` on a surface error.

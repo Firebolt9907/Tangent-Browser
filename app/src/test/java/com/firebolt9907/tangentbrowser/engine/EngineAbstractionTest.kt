@@ -9,6 +9,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle as L
 
 class SessionHistoryTest {
     @Test fun pushBackForwardAndTruncate() {
@@ -119,4 +120,24 @@ class EngineChoiceTest {
             com.firebolt9907.tangentbrowser.engine.api.EngineChoice.parse("TANGENT"),
         )
     }
+}
+
+class ScriptTimerPolicyTest {
+    private val p = com.firebolt9907.tangentbrowser.engine.tangent.ScriptTimerPolicy
+
+    @Test fun noTimerSchedulesNothing() {
+        for (l in L.entries) assertNull(p.delayFor(l, -1.0))
+        assertNull(p.delayFor(L.FOREGROUND, Double.NaN))
+    }
+
+    @Test fun lowerTiersNeverDoMoreWork() {
+        assertEquals(5L, p.delayFor(L.FOREGROUND, 4.2))
+        assertEquals(0L, p.delayFor(L.FOREGROUND, 0.0))
+        assertEquals(1000L, p.delayFor(L.BACKGROUND, 4.2), "background timers coalesce to >= 1 s")
+        assertEquals(5000L, p.delayFor(L.BACKGROUND, 5000.0))
+        assertNull(p.delayFor(L.FROZEN, 4.2))
+        assertNull(p.delayFor(L.DISCARDED, 4.2))
+    }
+
+    private fun assertEquals(expected: Long?, actual: Long?, msg: String) = org.junit.Assert.assertEquals(msg, expected, actual)
 }

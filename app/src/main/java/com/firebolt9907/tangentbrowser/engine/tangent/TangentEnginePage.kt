@@ -71,9 +71,13 @@ internal class TangentEnginePage(
                 PageLifecycle.FOREGROUND -> {
                     if (handle == 0L) lastHtml?.let { setDocument(it, lastBase, notify = false) }
                     requestFrame()
+                    scheduleTimers()
                 }
-                PageLifecycle.BACKGROUND -> Unit // The view stops scheduling frames; no timers exist yet.
-                PageLifecycle.FROZEN -> if (handle != 0L) TangentNative.nativeTrimMemory(handle)
+                PageLifecycle.BACKGROUND -> scheduleTimers() // re-arm at the throttled rate
+                PageLifecycle.FROZEN -> {
+                    TangentEngineThread.handler.removeCallbacks(timerRunnable)
+                    if (handle != 0L) TangentNative.nativeTrimMemory(handle)
+                }
                 PageLifecycle.DISCARDED -> destroyNative()
             }
         }
@@ -100,9 +104,42 @@ internal class TangentEnginePage(
     /** Called by the view on tap; returns true if it triggered a navigation. */
     fun tap(x: Float, y: Float): Boolean {
         if (handle == 0L) return false
-        val href = TangentNative.nativeTap(handle, x, y) ?: return false
+        // Dispatches a click to page script first; a handler may mutate the DOM or preventDefault.
+        val href = TangentNative.nativeTap(handle, x, y)
+        afterScript()
+        if (href == null) return false
         navigate(href) { history.push(href) }
         return true
+    }
+
+    private val timerRunnable = Runnable {
+        if (handle == 0L || closed) return@Runnable
+        TangentNative.nativeRunTimers(handle)
+        afterScript()
+    }
+
+    /** After any script entry: surface console output, repaint if the DOM changed, re-arm timers. */
+    private fun afterScript() {
+        if (handle == 0L) return
+        TangentNative.nativeTakeConsole(handle)?.lineSequence()?.forEach { line ->
+            val level = line.substringBefore('\t')
+            val text = line.substringAfter('\t')
+            val priority = when (level) {
+                "error" -> android.util.Log.ERROR
+                "warn" -> android.util.Log.WARN
+                else -> android.util.Log.INFO
+            }
+            android.util.Log.println(priority, "TangentJS", text)
+        }
+        if (TangentNative.nativeNeedsFrame(handle)) requestFrame()
+        scheduleTimers()
+    }
+
+    private fun scheduleTimers() {
+        TangentEngineThread.handler.removeCallbacks(timerRunnable)
+        if (handle == 0L || closed) return
+        val delay = ScriptTimerPolicy.delayFor(lifecycle, TangentNative.nativeNextTimerMs(handle)) ?: return
+        TangentEngineThread.handler.postDelayed(timerRunnable, delay)
     }
 
     fun requestFrame() {
@@ -142,6 +179,7 @@ internal class TangentEnginePage(
         history.current?.title = title
         if (notify) publish(title)
         requestFrame()
+        afterScript() // inline scripts ran during nativeCreate
     }
 
     private fun publish(title: String) {
@@ -160,6 +198,7 @@ internal class TangentEnginePage(
     }
 
     private fun destroyNative() {
+        TangentEngineThread.handler.removeCallbacks(timerRunnable)
         if (handle != 0L) {
             TangentNative.nativeDestroy(handle)
             handle = 0L

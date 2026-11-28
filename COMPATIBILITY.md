@@ -23,7 +23,17 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Images | no | No net provider; packaged images not wired yet. |
 | `<link rel=stylesheet>`, `@import`, `@font-face` | no | No resource loading yet. |
 | Network (`http:`, `https:`) | no | **Refused** with an explicit message (`TangentUrlPolicy`). |
-| JavaScript / WebAssembly | no | `javascript:` refused; `<script>` not executed. |
+| JavaScript language (ES2025+, WebAssembly) | works | V8 152 (host prebuilt; Android built from source). `Temporal` is **not** available on Android builds (see DECISIONS D3). `javascript:` URLs refused. |
+| Inline classic `<script>` | tested | Run in document order after parsing (not interleaved with parsing: `document.write` is unsupported). |
+| External `<script src>` / module scripts | no | Reported to the console, not run (no network yet). |
+| DOM: Node/Element/Text/Document, selectors, attributes, classList, dataset | tested | JS prelude over native primitives (`engine/crates/tangent-js`). |
+| `innerHTML` / `outerHTML`, `createElement`, append/insert/remove | tested | |
+| Inline `style` (`el.style.x`, `setProperty`, `cssText`) | tested | Computed style (`getComputedStyle`) not yet. |
+| Events: `addEventListener`, bubbling, `preventDefault`, `once`, `on<type>` properties | tested | Taps dispatch `click`; no capture phase; no keyboard/pointer/touch events yet. Inline `onclick=""` attributes are not run. |
+| Timers: `setTimeout`/`setInterval`/`requestAnimationFrame` | tested | Host-scheduled wakeups (no polling); background tabs coalesce to ≥ 1 s; frozen tabs never wake. |
+| `URL`, `URLSearchParams`, `location` (read-only), `console`, `performance.now` | tested | |
+| `fetch`, `XMLHttpRequest`, storage (`localStorage`, cookies), Workers | no | |
+| Layout APIs (`getBoundingClientRect`, `offsetWidth`, …) | no | |
 | Pinch zoom | no | |
 | Accessibility tree | no | Blitz has AccessKit support (feature off); Android bridge not built. |
 | Media (audio/video) | no | Planned via MediaCodec. |

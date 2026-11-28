@@ -62,7 +62,24 @@ compute-shader heavy — energy must be measured, not assumed), or Skia via `any
 WebRender (`webrender` 0.70, reported) is the proven browser compositor but couples to Servo's
 display-list format. Decision deferred until we can measure energy per scrolled screen on device.
 
-## D3. JavaScript: V8 is the lead candidate but is **not integrated yet**
+## D3. JavaScript: V8 (decided 2026-11, project owner) — integrated
+
+**Status: implemented + tested** (`engine/crates/tangent-js`). The owner chose V8 for its
+optimisation work and because the web is tuned for it. One isolate per engine thread, one context
+per page, created lazily only for documents with `<script>`; V8 runs single-threaded
+(`--single-threaded`, single-threaded platform) so GC/compilation do not wake extra cores — to be
+revisited with on-device energy and jank data. The DOM API is a JS prelude over native primitives
+keyed by Blitz's versioned `NodeId`s (stale ids never alias), captured in a closure so page script
+cannot reach them. A condvar watchdog terminates scripts after 10 s.
+
+**Android build:** rusty_v8 ships no Android prebuilts and its from-source Android path is untested
+upstream; `engine/tools/v8-android/cargo-ndk.sh` applies the needed local fixes (NDK path/version,
+missing `.pydeps`, ICU data, proxy-aware GN download, Temporal disabled because the crate omits the
+vendored Rust ICU4X crates). First build per ABI takes hours; `RUSTY_V8_ARCHIVE` can point at a
+previously built `librusty_v8.a`. Pointer compression and the V8 sandbox are off (rusty_v8
+defaults) — both matter (memory, security) and are tracked in ROADMAP.
+
+### Original analysis (kept for context)
 
 **Finding.** `v8` (rusty_v8) 152.2's `build.rs` supports `target_os = "android"` / `aarch64` via
 a from-source GN build that downloads Chromium's clang and NDK r26c (verified by reading

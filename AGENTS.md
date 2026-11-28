@@ -606,7 +606,12 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
   always show "Switch to Gecko". CustomTabActivity stays on Gecko.
 - `GeckoBrowserEngine.createView` creates an EngineView: never call it in an activity that already
   hosts `ContentHost` (invariant #1).
-- **Build:** `:app:buildTangentEngine` runs `cargo ndk` before native-lib merging and degrades to a
+- **JavaScript (V8):** `engine/crates/tangent-js`. Android V8 is built from source by
+  `engine/tools/v8-android/cargo-ndk.sh` (first build per ABI takes hours; never delete
+  `engine/target` casually). Keep the DOM primitives unreachable from page script (closure in
+  `prelude.js`), keep timers host-driven (no polling), and keep the context lazy (static pages get
+  no V8 context).
+- **Build:** `:app:buildTangentEngine` runs `cargo ndk` (via the V8 wrapper) before native-lib merging and degrades to a
   warning without Rust (the APK then lacks the engine; the browser is unaffected).
   `-PtangentEngine=false` skips it. Engine tests: `cd engine && cargo test && tools/jni-smoke/run.sh`.
 - Report performance claims only per BENCHMARKS.md's principles (equal work, recorded controls).

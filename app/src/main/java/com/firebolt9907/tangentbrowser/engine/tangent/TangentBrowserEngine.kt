@@ -12,7 +12,7 @@ import java.util.WeakHashMap
 
 /**
  * The experimental independent engine (Rust: html5ever + Stylo + Taffy + Parley + vello_cpu, via
- * `libtangent_engine.so`). Static documents only: no JS, no network, no sandbox. See
+ * `libtangent_engine.so`), with V8 JavaScript. Packaged documents only: no network, no sandbox. See
  * COMPATIBILITY.md / SECURITY.md before widening what it may load.
  */
 class TangentBrowserEngine(context: Context) : BrowserEngine {
@@ -21,7 +21,7 @@ class TangentBrowserEngine(context: Context) : BrowserEngine {
 
     override val kind = EngineBackendKind.TANGENT
     override val capabilities = EngineCapabilities(
-        javascript = false,
+        javascript = true, // V8; DOM subset per COMPATIBILITY.md
         network = false,
         webExtensions = false,
         sandboxedRenderer = false,

@@ -48,7 +48,13 @@ Fetching (hyper + rustls with platform roots, HTTP cache), `<link rel=stylesheet
 downsampled decode + bounded cache, fonts (`@font-face`), cookies/storage partitioned per
 top-level site. Gate: same-origin policy and CSP implemented before any network origin is allowed.
 
-## M5 — JavaScript
+## M5 — JavaScript (V8 integrated; next items)
+
+Done: V8 with DOM bindings, events, timers (see COMPATIBILITY.md). Next: enable V8 sandbox +
+pointer compression; external scripts (with M4 network); `getComputedStyle`/geometry APIs;
+keyboard/pointer events; compile-cache; vendor ICU4X to restore `Temporal` on Android.
+
+## M5 (original plan)
 
 Spike V8 vs SpiderMonkey on device (DECISIONS D3), then DOM bindings (WebIDL codegen), event loop
 with coalesced timers, and GC/DOM ownership design. Fuzzing (`cargo fuzz`) on parsers starts here.

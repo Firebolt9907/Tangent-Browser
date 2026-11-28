@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Build V8 (rusty_v8 / the `v8` crate) from source for Android.
+# `cargo ndk` with V8 (rusty_v8 / the `v8` crate) built from source for Android.
 #
 # rusty_v8 publishes no Android prebuilts, and its from-source Android path is untested upstream
 # (152.x): the bundled Chromium build files need three local fixes, applied idempotently to the
 # crate's unpacked source in ~/.cargo/registry. Host builds are unaffected (they use prebuilts).
 #
-#   engine/tools/v8-android/build.sh [arm64-v8a|x86_64]
+#   engine/tools/v8-android/cargo-ndk.sh <cargo ndk args…>
+#   e.g. cargo-ndk.sh -t arm64-v8a -P 26 build --release -p tangent-engine-android
+#
+# The first build per ABI compiles V8 (hours on a small machine); later builds reuse it from
+# engine/target. Set RUSTY_V8_ARCHIVE to a previously built librusty_v8.a to skip it entirely.
 #
 # Needs network access to chromium.googlesource.com, commondatastorage.googleapis.com,
 # chrome-infra-packages.appspot.com and dl.google.com (NDK r26c).
 set -euo pipefail
-ABI="${1:-arm64-v8a}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENGINE="$HERE/../.."
 VER=$(grep -A1 'name = "v8"' "$ENGINE/Cargo.lock" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
@@ -64,5 +67,7 @@ cd "$ENGINE"
 # (third_party/rust/chromium_crates_io). Until they are vendored here, Android builds ship without
 # the Temporal API (listed in COMPATIBILITY.md). Everything else in V8 is unaffected.
 export GN_ARGS="${GN_ARGS:-} v8_enable_temporal_support=false"
-ANDROID_NDK_HOME="$NDK" V8_FROM_SOURCE=1 GN="$TOOLS/gn/gn" NINJA="$(command -v ninja)" \
-  cargo ndk -t "$ABI" -P 26 build --release -p tangent-js
+if [ -n "${RUSTY_V8_ARCHIVE:-}" ]; then
+  exec env ANDROID_NDK_HOME="$NDK" cargo ndk "$@"
+fi
+exec env ANDROID_NDK_HOME="$NDK" V8_FROM_SOURCE=1 GN="$TOOLS/gn/gn" NINJA="$(command -v ninja)" cargo ndk "$@"

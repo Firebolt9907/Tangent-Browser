@@ -48,7 +48,11 @@ What keeps it safe *now* is scope, not sandboxing:
 - **Inputs are app-packaged only.** `TangentUrlPolicy` accepts `file:///android_asset/…` (with
   `..` traversal rejected) and `about:blank`; `http(s)`, `javascript:`, `file:` outside assets and
   `content:` are refused with an explicit message. Unit-tested in `TangentUrlPolicyTest`.
-- **No script, no network, no storage** — so no same-origin, cookie or credential surface exists yet.
+- **Script runs only code we ship.** V8 executes page JavaScript, but the URL policy admits only
+  packaged pages, so no third-party script reaches it. The DOM primitives are hidden from page
+  script; a watchdog terminates scripts after 10 s. V8's own sandbox and pointer compression are
+  currently **disabled** (rusty_v8 defaults) — must be enabled before untrusted script is allowed.
+- **No network, no storage** — so no same-origin, cookie or credential surface exists yet.
 - **In-process.** The renderer runs in the app process (no isolated process yet). A memory-safety
   bug in a parser would be an app compromise; this is why untrusted input is not allowed. Likewise
   a Rust panic in the engine aborts the whole app process (no unwinding crosses JNI) — a crash, not

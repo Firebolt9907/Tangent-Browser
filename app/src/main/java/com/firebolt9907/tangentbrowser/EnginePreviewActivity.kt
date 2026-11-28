@@ -68,7 +68,7 @@ class EnginePreviewActivity : ComponentActivity() {
         }
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(TextView(this).apply {
-            text = "Experimental engine: packaged test pages only. No JavaScript, no network, no sandbox."
+            text = "Experimental engine: built-in test pages only. No network, no sandbox."
             textSize = 12f
             setTextColor(Color.DKGRAY)
             setBackgroundColor(Color.rgb(0xff, 0xf4, 0xd6))

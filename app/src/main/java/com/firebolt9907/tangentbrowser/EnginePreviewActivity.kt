@@ -147,21 +147,17 @@ class EnginePreviewActivity : ComponentActivity() {
         val report = com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.latest(this)
         val message = buildString {
             append("The Tangent engine's renderer keeps crashing on this device, so it was not restarted again.")
-            report?.let { append("\n\n").append(it.summary) }
+            append("\n\n").append(report.summary)
             append("\n\nSharing the crash report helps fix it. It contains only engine diagnostics, no page content.")
         }
         android.app.AlertDialog.Builder(this)
             .setTitle("Renderer crashed")
             .setMessage(message)
-            .apply {
-                if (report != null) {
-                    setPositiveButton("Share crash report") { _, _ ->
-                        startActivity(android.content.Intent.createChooser(
-                            com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.shareIntent(this@EnginePreviewActivity, report),
-                            "Share crash report",
-                        ))
-                    }
-                }
+            .setPositiveButton("Share crash report") { _, _ ->
+                startActivity(android.content.Intent.createChooser(
+                    com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.shareIntent(this@EnginePreviewActivity, report),
+                    "Share crash report",
+                ))
             }
             .setNegativeButton("Switch to Gecko") { _, _ -> switchToGecko() }
             .setNeutralButton("Close", null)

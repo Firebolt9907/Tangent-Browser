@@ -15,20 +15,32 @@ import java.io.File
  * FileProvider for sharing) and contain only engine/process diagnostics — no page content.
  */
 object RendererCrashReports {
-    private const val PROCESS_SUFFIX = ":tangent_renderer"
+    /** Isolated service processes are named "<package>:tangent_renderer:<service class>". */
+    private const val PROCESS_MARKER = ":tangent_renderer"
 
     data class Report(val summary: String, val files: List<File>)
 
     /** Build a report for the most recent renderer death, or null if the platform has none. */
-    fun latest(context: Context): Report? {
-        if (Build.VERSION.SDK_INT < 30) return null
-        val am = context.getSystemService(ActivityManager::class.java) ?: return null
-        val info = runCatching {
-            am.getHistoricalProcessExitReasons(context.packageName, 0, 16)
-                .firstOrNull { it.processName.endsWith(PROCESS_SUFFIX) }
-        }.getOrNull() ?: return null
-
+    fun latest(context: Context): Report {
         val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+        val info = if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                context.getSystemService(ActivityManager::class.java)
+                    ?.getHistoricalProcessExitReasons(context.packageName, 0, 32)
+                    ?.firstOrNull { it.processName.contains(PROCESS_MARKER) }
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (info == null) {
+            val text = File(dir, "tangent-renderer-crash.txt")
+            text.writeText(
+                "Tangent renderer crash report\n" +
+                    "No exit record available from Android (sdk=${Build.VERSION.SDK_INT}).\n" +
+                    deviceLines(context),
+            )
+            return Report("no exit record from Android", listOf(text))
+        }
         val summary = buildString {
             append("reason=").append(reasonName(info.reason))
             append(" status=").append(info.status)
@@ -41,9 +53,7 @@ object RendererCrashReports {
                 appendLine("time=${info.timestamp} process=${info.processName} pid=${info.pid}")
                 appendLine(summary)
                 appendLine("importance=${info.importance} pss=${info.pss}KB rss=${info.rss}KB")
-                appendLine("device=${Build.MANUFACTURER} ${Build.MODEL} sdk=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.joinToString()}")
-                appendLine("build=${Build.FINGERPRINT}")
-                appendLine("app=${context.packageName}")
+                append(deviceLines(context))
             },
         )
         val files = mutableListOf(text)
@@ -60,6 +70,10 @@ object RendererCrashReports {
         }
         return Report(summary, files)
     }
+
+    private fun deviceLines(context: Context): String =
+        "device=${Build.MANUFACTURER} ${Build.MODEL} sdk=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.joinToString()}\n" +
+            "build=${Build.FINGERPRINT}\napp=${context.packageName}\n"
 
     /** Share sheet for a report (e.g. to send it to the developer). */
     fun shareIntent(context: Context, report: Report): Intent {

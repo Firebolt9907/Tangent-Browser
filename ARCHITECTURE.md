@@ -158,6 +158,8 @@ production browser still runs entirely on GeckoView via mozilla-components.
 - **Frames are event-driven.** Every mutation records damage; the SurfaceView's Choreographer
   callback is posted on the engine thread only while there is damage or an active fling.
 - **Surfaces.** The engine draws into its own `SurfaceView` layer (composited by SurfaceFlinger),
-  not through the Compose/RenderThread pipeline; GPUI or Compose chrome sits in separate layers.
+  not through the Compose/RenderThread pipeline; the Compose chrome sits in separate layers.
+- **Choosing the engine.** Settings → Rendering engine (`EngineChoice`). With Tangent selected,
+  `MainActivity` redirects to the Tangent browser before Gecko initialises.
 - **Status, decisions, gaps:** `ROADMAP.md`, `engine/DECISIONS.md`, `COMPATIBILITY.md`,
   `SECURITY.md` (experimental engine section), `BENCHMARKS.md`.

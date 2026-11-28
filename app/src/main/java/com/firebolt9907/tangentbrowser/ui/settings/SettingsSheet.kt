@@ -638,6 +638,12 @@ fun SettingsSheet(
 
         Spacer(Modifier.height(20.dp))
 
+        SheetSectionHeader("Rendering engine")
+        Spacer(Modifier.height(8.dp))
+        SheetCard { RenderingEngineChoice(haptics = haptics) }
+
+        Spacer(Modifier.height(20.dp))
+
         SheetSectionHeader("Reader Mode")
         Spacer(Modifier.height(8.dp))
         SheetCard {
@@ -1251,8 +1257,8 @@ private fun AdvancedSettingsPage(
     SheetCard {
         val context = LocalContext.current
         SettingsRow(
-            title = "Tangent engine preview",
-            subtitle = "Independent renderer, packaged test pages only — no JS, no network",
+            title = "Preview the Tangent engine",
+            subtitle = "Try it once without switching engines (Settings → Rendering engine)",
         ) {
             context.startActivity(
                 android.content.Intent(context, com.firebolt9907.tangentbrowser.EnginePreviewActivity::class.java),
@@ -1261,6 +1267,69 @@ private fun AdvancedSettingsPage(
     }
 
     Spacer(Modifier.height(20.dp))
+}
+
+/**
+ * Gecko vs the experimental Tangent engine (EngineChoice). Choosing Tangent requires an explicit
+ * confirmation that states what it cannot do, then switches immediately: MainActivity is restarted
+ * and redirects to the Tangent browser before Gecko initialises. Tangent is not offered when this
+ * build lacks libtangent_engine.so. The Tangent browser always shows "Switch to Gecko".
+ */
+@Composable
+private fun RenderingEngineChoice(haptics: com.firebolt9907.tangentbrowser.ui.TangentHaptics) {
+    val context = LocalContext.current
+    val tangentAvailable = remember { com.firebolt9907.tangentbrowser.engine.tangent.TangentNative.isAvailable }
+    var confirmTangent by remember { mutableStateOf(false) }
+    // While this sheet is visible the Gecko browser is running, so the effective engine is Gecko.
+    SettingsPicker(
+        title = "Engine",
+        subtitle = if (tangentAvailable) {
+            "Gecko (Firefox) runs the full web. Tangent is Tangent's own experimental engine."
+        } else {
+            "Gecko (Firefox). The experimental Tangent engine is not included in this build."
+        },
+        selectedLabel = "Gecko",
+        options = buildList {
+            add("Gecko" to {
+                com.firebolt9907.tangentbrowser.engine.api.EngineChoice.set(
+                    context, com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.GECKO,
+                )
+            })
+            if (tangentAvailable) add("Tangent (experimental)" to { confirmTangent = true })
+        },
+        haptics = haptics,
+    )
+    if (confirmTangent) {
+        AlertDialog(
+            onDismissRequest = { confirmTangent = false },
+            title = { Text("Switch to the Tangent engine?") },
+            text = {
+                Text(
+                    "Tangent's own engine is an early experiment. It can only show the built-in test " +
+                        "pages: no JavaScript, no internet, no tabs, sync or extensions, and no security " +
+                        "sandbox yet.\n\nYour Gecko tabs and data are kept. You can switch back at any time " +
+                        "with \"Switch to Gecko\" at the top of the Tangent browser.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmTangent = false
+                    com.firebolt9907.tangentbrowser.engine.api.EngineChoice.set(
+                        context, com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.TANGENT,
+                    )
+                    // Restart the browser task; MainActivity redirects before Gecko starts up.
+                    context.startActivity(
+                        android.content.Intent(context, com.firebolt9907.tangentbrowser.MainActivity::class.java)
+                            .addFlags(
+                                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK,
+                            ),
+                    )
+                }) { Text("Switch") }
+            },
+            dismissButton = { TextButton(onClick = { confirmTangent = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 /**

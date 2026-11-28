@@ -15,7 +15,7 @@ Status words: **done** (implemented + tested), **built** (compiles, not device-v
 | JNI binding → `libtangent_engine.so` (arm64, 9.4 MiB stripped / 13 MiB with symbols) | built; JNI marshalling tested from host JVM |
 | Gradle integration (`:app:buildTangentEngine`, graceful without Rust) | done |
 | `EnginePreviewActivity`: SurfaceView, Choreographer-on-engine-thread, fling, tap navigation, back, lifecycle | built — **not yet run on a device** |
-| GPUI Mobile Android build check | built (standalone); integration blocked — DECISIONS D6 |
+| User choice of engine (Settings → Rendering engine; Gecko default, "Switch to Gecko" in Tangent) | built — not yet run on a device |
 | Benchmark harness (host JSON bench; device Perfetto/ODPM script) | host done; device script unexecuted |
 
 ## M1 — Prove it on hardware (next)
@@ -34,11 +34,12 @@ Status words: **done** (implemented + tested), **built** (compiles, not device-v
 3. Zero-copy: render into `AHardwareBuffer`s submitted via `SurfaceControl.Transaction`.
 4. GPU raster spike (Vello/wgpu vs Skia), decided by on-device energy per scrolled screen.
 
-## M3 — Chrome
+## M3 — Engine inside the Compose browser
 
-1. GPUI spike in a dedicated activity with the engine surface as a child layer (D6 option a).
-2. Measure against Compose chrome (frame time, energy, memory, APK size) before committing.
-3. Otherwise continue with Compose; the engine boundary does not depend on the chrome toolkit.
+The UI stays Compose (DECISIONS D6). Host `TangentPageView` inside `ContentHost` behind
+`engine/api` for tabs whose engine is Tangent, so the real chrome (pill, tab grid, gestures) works
+with either engine; the separate Tangent activity then goes away. Requires snapshot capture
+(`PixelCopy` from the SurfaceView) for the tab overview.
 
 ## M4 — Network and resources
 

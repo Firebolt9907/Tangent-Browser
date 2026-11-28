@@ -24,8 +24,20 @@ class MainActivity : TangentBrowserActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { /* result ignored: if denied, notifications simply won't show until enabled in settings */ }
 
+    override fun redirectBeforeEngineInit(): Boolean {
+        if (com.firebolt9907.tangentbrowser.engine.api.EngineChoice.stored(this) !=
+            com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.TANGENT
+        ) return false
+        // Falls back to Gecko when this build has no libtangent_engine.so (EngineChoice contract).
+        if (!com.firebolt9907.tangentbrowser.engine.tangent.TangentNative.isAvailable) return false
+        startActivity(Intent(this, EnginePreviewActivity::class.java))
+        finish()
+        return true
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (isFinishing) return // Redirected to the Tangent engine; Gecko was never initialised.
         requestNotificationPermissionIfNeeded()
         setContent {
             var showOnboarding by remember {

@@ -108,24 +108,28 @@ undamaged (measured: ~0.3 µs). Flings stop at document edges and below 40 px/s.
 interaction), ADPF `PerformanceHintManager` sessions for the engine thread, and
 `SurfaceControl` transactions for zero-copy buffer submission (`AHardwareBuffer`).
 
-## D6. Browser chrome: GPUI Mobile — **builds for Android, not integrated**
+## D6. Browser chrome stays Kotlin/Compose (GPUI dropped)
 
-**Verified.** `gpui-mobile` (itsbalamurali, latest commit 2026-11-26; GPUI = `gpui-pre` 0.3.12 +
-`gpui-pre-wgpu`, wgpu 29 on Vulkan/GLES; licence GPL-3.0/AGPL-3.0 **or Apache-2.0**) cross-compiles
-for `aarch64-linux-android` with `--no-default-features` in ~4 min here.
+**Decision (2026-11, project owner).** The browser UI is already built in Jetpack Compose and stays
+there; GPUI is no longer a goal. Tangent's engine only has to provide a surface and input handling
+that Compose can host: `TangentPageView` is a `SurfaceView`, so the engine's frames are composited
+by SurfaceFlinger as their own layer and never pass through Compose's RenderThread. Coordination
+with the chrome goes through Android's normal mechanisms (Choreographer vsync, insets).
 
-**Integration blocker (verified from its README/source layout).** Its Android host model is a
-`NativeActivity` subclass (`dev.gpui.mobile.GpuiInputActivity`) that owns the entire window via
-`android-activity`. Tangent's chrome is Compose inside `MainActivity`, with the web content in a
-SurfaceView/EngineView. Using GPUI therefore means either (a) a GPUI-owned activity hosting the web
-content as a child surface — requires GPUI to expose a "platform view" hole-punch for our
-`SurfaceView` (gpui-mobile has a `platform_view.rs`; unverified for our use), or (b) GPUI rendering
-into a `SurfaceView` inside the existing activity — not supported by its host model today.
+*Historical note:* before this decision, `gpui-mobile` was checked and did cross-compile for
+`aarch64-linux-android`, but its host model (a `NativeActivity` owning the whole window) did not
+fit an existing Compose app. No GPUI code was added to the repository.
 
-**Decision.** Per the brief's fallback, the engine is validated with the existing Android UI
-(`EnginePreviewActivity`). GPUI integration is a separate milestone (ROADMAP M3) starting with
-spike (a) in its own activity, measured against the Compose chrome for frame time and energy.
-Also a single-maintainer project: plan to vendor/fork if adopted.
+## D9. User-selectable engine
+
+Users choose Gecko or Tangent in Settings → Rendering engine (`EngineChoice`, stored in
+`tangent_global_prefs`/`engineBackend`). Gecko is the default and the fallback for unknown values
+or builds without the native library. Choosing Tangent needs a confirmation that lists its limits;
+`MainActivity` then redirects to the Tangent browser in `onCreate` *before* `app.components` is
+touched, so Gecko is not started on a cold launch. (When switching from a running Gecko session the
+runtime stays resident until the process restarts.) The Tangent browser always shows
+"Switch to Gecko". Custom Tabs (`CustomTabActivity`) still use Gecko regardless of the choice,
+because the Tangent engine cannot load network URLs.
 
 ## D7. Threading: sequential by default
 

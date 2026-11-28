@@ -592,6 +592,10 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
   `EngineCapabilities.safeForSensitiveBrowsing` must stay `false` until then.
 - **Never fake support.** Unsupported URLs/features are refused with a message
   (`EnginePageObserver.onLoadError`) and listed in COMPATIBILITY.md.
+- **Engine choice** (`engine/api/EngineChoice`): Gecko is the default and the fallback for unknown
+  values or a build without `libtangent_engine.so`. `MainActivity.redirectBeforeEngineInit` must run
+  before anything touches `app.components` (that creates the Gecko runtime). The Tangent browser must
+  always show "Switch to Gecko". CustomTabActivity stays on Gecko.
 - `GeckoBrowserEngine.createView` creates an EngineView: never call it in an activity that already
   hosts `ContentHost` (invariant #1).
 - **Build:** `:app:buildTangentEngine` runs `cargo ndk` before native-lib merging and degrades to a

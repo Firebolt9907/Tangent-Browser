@@ -14,6 +14,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updatePadding
+import com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind
+import com.firebolt9907.tangentbrowser.engine.api.EngineChoice
 import com.firebolt9907.tangentbrowser.engine.api.EnginePage
 import com.firebolt9907.tangentbrowser.engine.api.EnginePageObserver
 import com.firebolt9907.tangentbrowser.engine.api.EnginePageView
@@ -23,10 +25,13 @@ import com.firebolt9907.tangentbrowser.engine.tangent.TangentBrowserEngine
 import com.firebolt9907.tangentbrowser.engine.tangent.TangentUrlPolicy
 
 /**
- * Developer preview of the independent Tangent engine, reached from Settings → Advanced →
- * Experimental. Deliberately isolated from the production browser: it never touches GeckoView,
- * BrowserStore or the user's tabs, and it uses plain Android views (the GPUI chrome is not yet
- * integrated — see ROADMAP.md). Loads only packaged pages (TangentUrlPolicy).
+ * The independent Tangent engine's browser surface. Opened either as a one-off preview
+ * (Settings → Advanced → Experimental) or as THE browser when the user picked Tangent in
+ * Settings → Rendering engine (MainActivity redirects here; see EngineChoice).
+ *
+ * Deliberately isolated from the production browser: it never touches GeckoView, BrowserStore or
+ * the user's tabs, and uses plain Android views until the engine is hosted inside the Compose
+ * browser (ROADMAP M3). Loads only packaged pages (TangentUrlPolicy).
  */
 class EnginePreviewActivity : ComponentActivity() {
     private lateinit var engine: TangentBrowserEngine
@@ -47,7 +52,28 @@ class EnginePreviewActivity : ComponentActivity() {
             setPadding(40, 24, 40, 24)
             text = "Tangent engine (experimental)"
         }
-        root.addView(titleView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(titleView, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        if (EngineChoice.stored(this) == EngineBackendKind.TANGENT) {
+            // This activity IS the browser when the user picked Tangent: always offer the way back.
+            bar.addView(TextView(this).apply {
+                text = "Switch to Gecko"
+                textSize = 14f
+                setTextColor(Color.rgb(0x5b, 0x4b, 0xdb))
+                setPadding(32, 24, 40, 24)
+                isClickable = true
+                contentDescription = "Switch the rendering engine back to Gecko"
+                setOnClickListener { switchToGecko() }
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        root.addView(TextView(this).apply {
+            text = "Experimental engine: packaged test pages only. No JavaScript, no network, no sandbox."
+            textSize = 12f
+            setTextColor(Color.DKGRAY)
+            setBackgroundColor(Color.rgb(0xff, 0xf4, 0xd6))
+            setPadding(40, 16, 40, 16)
+        }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             v.updatePadding(top = bars.top, bottom = bars.bottom)
@@ -86,6 +112,15 @@ class EnginePreviewActivity : ComponentActivity() {
                 if (page?.navigationState?.canGoBack == true) page?.goBack() else finish()
             }
         })
+    }
+
+    private fun switchToGecko() {
+        EngineChoice.set(this, EngineBackendKind.GECKO)
+        startActivity(
+            android.content.Intent(this, MainActivity::class.java)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK),
+        )
+        finish()
     }
 
     override fun onStart() {

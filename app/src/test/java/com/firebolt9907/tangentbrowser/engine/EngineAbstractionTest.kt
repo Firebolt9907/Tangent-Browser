@@ -85,3 +85,16 @@ class FlingAnimatorTest {
         assertFalse(f.isActive)
     }
 }
+
+class EngineChoiceTest {
+    @Test fun defaultsAndUnknownValuesFallBackToGecko() {
+        val gecko = com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.GECKO
+        assertEquals(gecko, com.firebolt9907.tangentbrowser.engine.api.EngineChoice.parse(null))
+        assertEquals(gecko, com.firebolt9907.tangentbrowser.engine.api.EngineChoice.parse("SERVO"))
+        assertEquals(gecko, com.firebolt9907.tangentbrowser.engine.api.EngineChoice.parse("tangent"))
+        assertEquals(
+            com.firebolt9907.tangentbrowser.engine.api.EngineBackendKind.TANGENT,
+            com.firebolt9907.tangentbrowser.engine.api.EngineChoice.parse("TANGENT"),
+        )
+    }
+}

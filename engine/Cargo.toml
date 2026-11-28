@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/tangent-engine", "crates/tangent-engine-android"]
+members = ["crates/tangent-engine", "crates/tangent-engine-android", "crates/tangent-js"]
 
 [workspace.package]
 edition = "2024"

@@ -1,0 +1,158 @@
+//! DOM-binding tests: real V8 executing against Blitz's DOM.
+
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use blitz_dom::DocumentConfig;
+use blitz_html::{HtmlDocument, HtmlProvider};
+use tangent_js::ScriptHost;
+
+fn page(html: &str) -> (Rc<RefCell<HtmlDocument>>, ScriptHost) {
+    let config = DocumentConfig { html_parser_provider: Some(Arc::new(HtmlProvider)), ..Default::default() };
+    let doc = Rc::new(RefCell::new(HtmlDocument::from_html(html, config)));
+    let host = ScriptHost::new(doc.clone(), "https://example.test/dir/page.html");
+    (doc, host)
+}
+
+fn eval(h: &mut ScriptHost, src: &str) -> String {
+    h.eval(src).unwrap_or_else(|e| panic!("script failed: {e}\n{src}"))
+}
+
+#[test]
+fn inline_scripts_run_in_order_and_mutate_the_dom() {
+    let (doc, mut h) = page(r#"<html><head><title>T</title></head><body>
+        <p id="a">one</p>
+        <script>document.getElementById('a').textContent = 'two'; window.order = ['s1'];</script>
+        <script>order.push('s2'); document.body.appendChild(document.createElement('div')).id = 'added';</script>
+        <script type="application/json">{"not": "a script"}</script>
+        </body></html>"#);
+    h.run_document_scripts();
+    assert!(h.take_mutated());
+    assert_eq!(eval(&mut h, "order.join()"), "s1,s2");
+    let d = doc.borrow();
+    let a = d.get_element_by_id("a").unwrap();
+    assert_eq!(d.get_node(a).unwrap().text_content(), "two");
+    assert!(d.get_element_by_id("added").is_some());
+    assert!(h.take_console().is_empty());
+}
+
+#[test]
+fn node_api_tree_navigation_and_identity() {
+    let (_d, mut h) = page("<html><body><ul id=l><li class=x>1</li><li>2</li><li class='x y'>3</li></ul></body></html>");
+    assert_eq!(eval(&mut h, "document.querySelectorAll('li.x').length"), "2");
+    assert_eq!(eval(&mut h, "document.getElementById('l') === document.querySelector('ul')"), "true");
+    assert_eq!(eval(&mut h, "document.querySelector('li').nextElementSibling.textContent"), "2");
+    assert_eq!(eval(&mut h, "document.getElementById('l').children.map(e => e.tagName).join()"), "LI,LI,LI");
+    assert_eq!(eval(&mut h, "document.querySelector('li').parentNode.id"), "l");
+    assert_eq!(eval(&mut h, "document.body.contains(document.querySelector('li'))"), "true");
+    assert_eq!(eval(&mut h, "document.querySelector('li:last-child').closest('ul').id"), "l");
+    assert_eq!(eval(&mut h, "document.getElementsByClassName('y')[0].textContent"), "3");
+    assert_eq!(eval(&mut h, "document.querySelector('li') instanceof Element && document instanceof Node"), "true");
+}
+
+#[test]
+fn attributes_classlist_dataset_style() {
+    let (doc, mut h) = page("<html><body><div id=d class='a b' data-user-id='7'></div></body></html>");
+    eval(&mut h, r#"
+        const d = document.getElementById('d');
+        d.classList.add('c'); d.classList.remove('a'); d.classList.toggle('b');
+        d.setAttribute('title', 'hi');
+        d.dataset.userId = '8'; d.dataset.fooBar = 'x';
+        d.style.backgroundColor = 'red'; d.style.setProperty('margin-top', '4px');
+    "#);
+    assert_eq!(eval(&mut h, "d.className"), "c");
+    assert_eq!(eval(&mut h, "d.getAttribute('data-user-id') + d.getAttribute('data-foo-bar')"), "8x");
+    assert_eq!(eval(&mut h, "d.style.backgroundColor + '|' + d.style.marginTop"), "red|4px");
+    assert_eq!(eval(&mut h, "d.hasAttribute('title') && !d.hasAttribute('nope')"), "true");
+    let d = doc.borrow();
+    let id = d.get_element_by_id("d").unwrap();
+    let style = d.get_node(id).unwrap().element_data().unwrap().attr(blitz_dom::local_name!("style")).unwrap_or("").to_owned();
+    assert!(style.contains("background-color") && style.contains("red"), "inline style attribute: {style}");
+}
+
+#[test]
+fn inner_html_round_trip_and_outer_html() {
+    let (_d, mut h) = page("<html><body><div id=c></div></body></html>");
+    eval(&mut h, "document.getElementById('c').innerHTML = '<b>bold</b> and <i>it</i>'");
+    assert_eq!(eval(&mut h, "document.querySelectorAll('#c b, #c i').length"), "2");
+    assert_eq!(eval(&mut h, "document.getElementById('c').textContent"), "bold and it");
+    assert_eq!(eval(&mut h, "document.querySelector('b').outerHTML"), "<b>bold</b>");
+}
+
+#[test]
+fn events_bubble_prevent_default_and_once() {
+    let (doc, mut h) = page("<html><body><a id=lnk href='x.html'><span id=s>go</span></a></body></html>");
+    eval(&mut h, r#"
+        window.log = [];
+        document.getElementById('s').addEventListener('click', e => log.push('span:' + e.target.id));
+        document.getElementById('lnk').addEventListener('click', e => { log.push('a'); e.preventDefault(); });
+        document.addEventListener('click', () => log.push('doc'), { once: true });
+        window.addEventListener('click', () => log.push('win'));
+    "#);
+    let span = doc.borrow().get_element_by_id("s").unwrap();
+    assert!(h.dispatch_click(span), "preventDefault must be reported to the host");
+    assert_eq!(eval(&mut h, "log.join()"), "span:s,a,doc,win");
+    h.dispatch_click(span);
+    assert_eq!(eval(&mut h, "log.join()"), "span:s,a,doc,win,span:s,a,win", "once listener removed");
+    eval(&mut h, "document.getElementById('s').addEventListener('click', e => e.stopPropagation())");
+    eval(&mut h, "log.length = 0");
+    assert!(!h.dispatch_click(span));
+    assert_eq!(eval(&mut h, "log.join()"), "span:s");
+}
+
+#[test]
+fn timers_are_host_driven_not_polled() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    assert_eq!(h.next_timer_ms(), None, "no timers -> no wakeup");
+    eval(&mut h, "window.fired = []; setTimeout(() => fired.push('t0'), 0); const iv = setInterval(() => { fired.push('iv'); if (fired.length > 2) clearInterval(iv); }, 1); setTimeout(() => fired.push('late'), 60000);");
+    let next = h.next_timer_ms().unwrap();
+    assert!(next <= 1.0, "{next}");
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        h.run_timers();
+    }
+    assert_eq!(eval(&mut h, "fired.join()"), "t0,iv,iv");
+    let next = h.next_timer_ms().unwrap();
+    assert!(next > 50_000.0, "only the 60 s timer remains: {next}");
+}
+
+#[test]
+fn errors_go_to_console_with_line_numbers() {
+    let (_d, mut h) = page("<html><body><script>\nconsole.log('hi', {a: 1});\nnull.boom;\n</script><script src='ext.js'></script></body></html>");
+    h.run_document_scripts();
+    let c = h.take_console();
+    assert_eq!(c[0].text, r#"hi {"a":1}"#);
+    assert!(c.iter().any(|m| m.level == "error" && m.text.contains("TypeError") && m.text.contains("line 3")), "{c:?}");
+    assert!(c.iter().any(|m| m.level == "warn" && m.text.contains("ext.js")), "external script reported, not skipped silently: {c:?}");
+}
+
+#[test]
+fn natives_are_not_reachable_from_page_script() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    assert_eq!(eval(&mut h, "typeof tg + typeof __tg + Object.getOwnPropertyNames(globalThis).filter(n => /^__/.test(n)).length"), "undefinedundefined0");
+    assert!(h.eval("new Node()").is_err(), "wrappers cannot be forged");
+}
+
+#[test]
+fn runaway_script_is_terminated_and_host_survives() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    let t = std::time::Instant::now();
+    let r = h.eval("for(;;){}");
+    assert!(r.unwrap_err().contains("terminated"));
+    assert!(t.elapsed() >= tangent_js::SCRIPT_TIMEOUT && t.elapsed() < tangent_js::SCRIPT_TIMEOUT * 2);
+    assert_eq!(eval(&mut h, "1 + 1"), "2", "isolate usable after termination");
+}
+
+#[test]
+fn location_and_url_resolution() {
+    let (_d, mut h) = page("<html><body><a href='../up.html'>x</a></body></html>");
+    assert_eq!(eval(&mut h, "location.hostname + location.pathname"), "example.test/dir/page.html");
+    assert_eq!(eval(&mut h, "document.querySelector('a').href"), "https://example.test/up.html");
+}
+
+#[test]
+fn pages_on_one_thread_share_an_isolate_but_not_globals() {
+    let (_d1, mut a) = page("<html><body></body></html>");
+    let (_d2, mut b) = page("<html><body></body></html>");
+    eval(&mut a, "window.secret = 42");
+    assert_eq!(eval(&mut b, "typeof window.secret"), "undefined");
+}

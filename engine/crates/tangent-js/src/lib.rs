@@ -410,6 +410,35 @@ fn throw_type(scope: &mut v8::PinScope<'_, '_>, msg: &str) {
     scope.throw_exception(e);
 }
 
+/// Whether `id` may have children (DOM: Element or Document). Blitz panics if asked to restyle a
+/// child-list change under any other node kind (e.g. `comment.textContent = …`, seen on yahoo.com).
+fn can_have_children(doc: &HtmlDocument, id: NodeId) -> bool {
+    matches!(doc.get_node(id).map(|n| &n.data), Some(NodeData::Element(_) | NodeData::Document(_)))
+}
+
+/// DOM "pre-insert validity" for inserting `child` under `parent`: returns the error to throw.
+fn insertion_error(doc: &HtmlDocument, parent: NodeId, child: NodeId) -> Option<&'static str> {
+    if !can_have_children(doc, parent) {
+        return Some("HierarchyRequestError: this node type cannot have children");
+    }
+    match doc.get_node(child).map(|n| &n.data) {
+        None => return Some("NotFoundError: the node no longer exists"),
+        Some(NodeData::Document(_) | NodeData::AnonymousBlock(_)) => {
+            return Some("HierarchyRequestError: this node cannot be inserted");
+        }
+        _ => {}
+    }
+    // The child may not be an inclusive ancestor of the parent (that would make a cycle).
+    let mut cur = Some(parent);
+    while let Some(id) = cur {
+        if id == child {
+            return Some("HierarchyRequestError: the new child contains the parent");
+        }
+        cur = doc.get_node(id).and_then(|n| n.parent);
+    }
+    None
+}
+
 fn html_name(tag: &str) -> QualName {
     QualName::new(None, ns!(html), LocalName::from(tag.to_ascii_lowercase()))
 }
@@ -502,9 +531,13 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let Some(id) = arg_id(s, &a, 0) else { return };
             let text = arg_str(s, &a, 1);
             let mut doc = st.doc.borrow_mut();
-            let is_text = doc.get_node(id).is_some_and(|n| n.is_text_node());
+            let is_character_data =
+                matches!(doc.get_node(id).map(|n| &n.data), Some(NodeData::Text(_) | NodeData::Comment { .. }));
+            if !is_character_data && !can_have_children(&doc, id) {
+                return;
+            }
             let mut m = doc.mutate();
-            if is_text {
+            if is_character_data {
                 m.set_node_text(id, &text);
             } else {
                 m.remove_and_drop_all_children(id);
@@ -570,6 +603,10 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let st = state(s);
             let (Some(p), Some(c)) = (arg_id(s, &a, 0), arg_id(s, &a, 1)) else { return };
             let mut doc = st.doc.borrow_mut();
+            if let Some(e) = insertion_error(&doc, p, c) {
+                drop(doc);
+                return throw(s, e);
+            }
             let mut m = doc.mutate();
             if m.node_has_parent(c) { m.remove_node(c); }
             m.append_children(p, &[c]);
@@ -581,6 +618,17 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let (Some(p), Some(c)) = (arg_id(s, &a, 0), arg_id(s, &a, 1)) else { return };
             let reference = arg_id(s, &a, 2);
             let mut doc = st.doc.borrow_mut();
+            if let Some(e) = insertion_error(&doc, p, c) {
+                drop(doc);
+                return throw(s, e);
+            }
+            if let Some(r) = reference {
+                if doc.get_node(r).and_then(|n| n.parent) != Some(p) {
+                    drop(doc);
+                    return throw(s, "NotFoundError: the reference node is not a child of this node");
+                }
+                if r == c { return; } // insertBefore(x, x): already in place
+            }
             let mut m = doc.mutate();
             if m.node_has_parent(c) { m.remove_node(c); }
             match reference {
@@ -605,6 +653,9 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let st = state(s);
             let Some(id) = arg_id(s, &a, 0) else { return };
             let html = arg_str(s, &a, 1);
+            if !matches!(st.doc.borrow().get_node(id).map(|n| &n.data), Some(NodeData::Element(_))) {
+                return; // innerHTML on non-elements: no effect
+            }
             st.doc.borrow_mut().mutate().set_inner_html(id, &html);
             st.mutated.set(true);
         },

@@ -43,15 +43,33 @@ internal class TangentFetcher(context: Context) {
         }
     }
 
+    /**
+     * Hosts that answered our own UA with a bot challenge/block; they get [CHROME_USER_AGENT] for
+     * the rest of the process. In memory only (no persistence, no per-user data).
+     */
+    private val chromeUaHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** A response that looks like a bot challenge or UA-based block rather than real content. */
+    private fun isChallenge(conn: HttpURLConnection, code: Int): Boolean =
+        code == 403 || code == 429 || code == 503 ||
+            code == 202 && conn.contentLengthLong in 0..16_384 || // AWS WAF / Akamai interstitials
+            conn.getHeaderField("cf-mitigated").equals("challenge", ignoreCase = true)
+
     private fun fetchBlocking(start: String, onProgress: ((Long, Long) -> Unit)?): Response {
         var url = start
-        repeat(MAX_REDIRECTS) {
+        var retriedWithChrome = false
+        var hops = 0
+        while (hops < MAX_REDIRECTS) {
+            hops++
             check(TangentUrlPolicy.isFetchable(url)) { "Blocked URL: $url" }
+            val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
+            val chrome = host in chromeUaHosts
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false // followed manually so every hop passes the policy
                 connectTimeout = 15_000
                 readTimeout = 30_000
-                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("User-Agent", if (chrome) CHROME_USER_AGENT else USER_AGENT)
+                setRequestProperty("Accept-Language", java.util.Locale.getDefault().toLanguageTag() + ",en;q=0.8")
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/*,text/css,*/*;q=0.8")
                 useCaches = false
             }
@@ -60,9 +78,18 @@ internal class TangentFetcher(context: Context) {
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: throw IOException("HTTP $code without Location")
                     url = URL(URL(url), loc).toString()
-                    return@repeat
+                    continue
                 }
-                if (code !in 200..299) throw IOException("HTTP $code")
+                if (!chrome && !retriedWithChrome && host.isNotEmpty() && isChallenge(conn, code)) {
+                    // Blocked or challenged with our own UA: retry this host as Chrome would appear.
+                    chromeUaHosts += host
+                    retriedWithChrome = true
+                    hops--
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IOException(if (chrome) "HTTP $code (also with a Chrome user agent)" else "HTTP $code")
+                }
                 val len = conn.contentLengthLong
                 if (len > MAX_BYTES) throw IOException("Response too large ($len bytes)")
                 val out = File.createTempFile("res", ".bin", dir)
@@ -108,5 +135,8 @@ internal class TangentFetcher(context: Context) {
         const val MAX_REDIRECTS = 10
         const val PROGRESS_STEP = 128L * 1024
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)"
+        /** Chrome for Android's reduced UA string (the form Chrome itself sends since UA reduction). */
+        const val CHROME_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Mobile Safari/537.36"
     }
 }

@@ -156,3 +156,36 @@ fn pages_on_one_thread_share_an_isolate_but_not_globals() {
     eval(&mut a, "window.secret = 42");
     assert_eq!(eval(&mut b, "typeof window.secret"), "undefined");
 }
+
+/// Regression (yahoo.com, pinterest.com): mutating the child list of a node that cannot have
+/// children panicked inside Blitz, and a panic in a V8 callback aborts the renderer process.
+/// The DOM's pre-insertion checks must throw instead.
+#[test]
+fn invalid_tree_mutations_throw_instead_of_crashing() {
+    let (doc, mut h) = page("<html><body><div id=d><!--note--><span id=s>x</span></div></body></html>");
+    // textContent on a comment sets its data; it must not take the element path.
+    assert_eq!(eval(&mut h, "const c = document.getElementById('d').firstChild; c.nodeType"), "8");
+    eval(&mut h, "c.textContent = 'changed'; c.textContent = ''");
+    // Children under a text node or a comment: HierarchyRequestError.
+    assert_eq!(eval(&mut h, r#"
+        const t = document.getElementById('s').firstChild;
+        const errs = [];
+        for (const parent of [t, c]) {
+          try { parent.appendChild(document.createElement('b')); errs.push('none') }
+          catch (e) { errs.push(String(e.message).split(':')[0]) }
+        }
+        errs.join()"#), "HierarchyRequestError,HierarchyRequestError");
+    // A node may not be inserted into its own subtree.
+    assert_eq!(eval(&mut h, r#"
+        const d = document.getElementById('d');
+        try { document.getElementById('s').appendChild(d); 'none' } catch (e) { 'threw' }"#),
+        "threw");
+    // insertBefore with a reference that is not a child of the parent: NotFoundError.
+    assert_eq!(eval(&mut h, r#"
+        try { document.body.insertBefore(document.createElement('i'), document.getElementById('s')); 'none' }
+        catch (e) { e.message.split(':')[0] }"#), "NotFoundError");
+    // The document is intact and still renders-ready.
+    let d = doc.borrow();
+    assert!(d.get_element_by_id("s").is_some());
+    assert_eq!(d.get_node(d.get_element_by_id("d").unwrap()).unwrap().children.len(), 2);
+}

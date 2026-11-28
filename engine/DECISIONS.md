@@ -1,0 +1,141 @@
+# Engine decision record
+
+Research and decisions behind the independent Tangent engine. Each entry says what was **verified**
+(source read, built, or run in this repo) versus **reported** (from upstream docs/metadata, not yet
+checked by us). Dates are the iteration they were made in (2026-11). Revisit any decision when its
+"revisit if" condition triggers.
+
+## Status vocabulary
+
+- **Implemented + tested** — code in this repo with automated tests that pass.
+- **Built** — compiles for the stated target; not exercised on a device.
+- **Proposed** — decided direction, no code yet.
+- **Experimental** — code exists, behaviour or API expected to change.
+
+## D1. Starting point: Blitz (html5ever + Stylo + Taffy + Parley), not Servo, not from scratch
+
+**Decision.** Build the first engine on the `blitz-dom` / `blitz-html` / `blitz-paint` crates
+(`=0.3.0-beta.6`, DioxusLabs), wrapped by our own `tangent-engine` crate that owns the page model,
+damage tracking, frame production and the platform boundary.
+
+**Why.** Blitz already integrates the components we would otherwise have to glue ourselves:
+html5ever 0.40 (Servo's spec-compliant HTML parser), Stylo 0.24 (Firefox's production style
+engine: full cascade, selectors, media queries, custom properties), Taffy 0.16 (block/flex/grid),
+and Parley 0.13 (text layout, bidi, line breaking; fontique has an Android system-font backend that
+parses `/system/etc/fonts.xml`). It has incremental, damage-driven relayout and defaults to
+*sequential* Stylo traversal (`StyleThreading::Sequential`), which matches our energy priority.
+
+**Verified.** Read the APIs we use (`HtmlDocument::from_html`, `resolve`, `set_viewport`,
+`scroll_viewport_by_has_changed`, `element_from_point`, `paint_scene`). Built for host and
+`aarch64-linux-android`. 9 pixel-level tests pass (backgrounds, block/flex layout, text shaping,
+device scale, scrolling + clamping, hit-testing, stride handling, resize). Rendered the PoC page
+(gradients, border-radius, box-shadow, flex, bold/italic/link text) — see `engine/README.md`.
+
+**Alternatives.**
+- *Servo as a library* (`servo` 0.8 on crates.io, reported). Brings a complete DOM + SpiderMonkey +
+  WebRender + networking and an Android port, i.e. the fastest route to "real sites". Rejected as the
+  *base* because it is a whole browser with its own process/threading model, embedding API and
+  compositor; adopting it means adopting its architecture wholesale, which conflicts with
+  designing scheduling/energy behaviour around Android ourselves. Kept as (a) a benchmark peer and
+  (b) a source of DOM/bindings code to borrow (Blitz already shares Stylo/html5ever with it).
+- *From scratch* (Ladybird-style). Rejected: years of work to reach Stylo's CSS coverage; the
+  project brief explicitly prefers mature components.
+
+**Risks.** Blitz is pre-1.0 and `0.3` is in beta; we pin exact versions and keep the dependency
+behind `tangent-engine`'s small API so it can be forked. Blitz has no JS and no full DOM API.
+
+**Revisit if** Blitz stalls upstream (fork it), or the JS decision (D3) forces Servo's DOM.
+
+## D2. Rasterisation: CPU (`vello_cpu`) first, GPU later behind the same API
+
+**Decision.** `blitz-paint` → `anyrender` → `anyrender_vello_cpu` (vello_cpu 0.4) into a buffer that
+the Android binding copies into an `ANativeWindow` (SurfaceView layer).
+
+**Why.** Zero GPU-device setup, no driver variance, deterministic tests, and on a static page the
+energy cost is zero because nothing renders (damage gating). It gets a correct end-to-end pipeline
+on a phone with the least code. *It is not the final answer for scrolling*: every scroll currently
+repaints the whole viewport (~10–22 ms on the host for the fixtures; see BENCHMARKS.md).
+
+**Next (proposed).** Retained layers + scroll by compositing (move a cached texture, repaint only
+newly exposed strips), then a GPU backend. Candidates: `anyrender_vello` (Vello on wgpu/Vulkan;
+compute-shader heavy — energy must be measured, not assumed), or Skia via `anyrender_skia`.
+WebRender (`webrender` 0.70, reported) is the proven browser compositor but couples to Servo's
+display-list format. Decision deferred until we can measure energy per scrolled screen on device.
+
+## D3. JavaScript: V8 is the lead candidate but is **not integrated yet**
+
+**Finding.** `v8` (rusty_v8) 152.2's `build.rs` supports `target_os = "android"` / `aarch64` via
+a from-source GN build that downloads Chromium's clang and NDK r26c (verified by reading
+`build.rs`). Prebuilt Android archives could not be verified from this environment (GitHub API
+blocked). SpiderMonkey via `mozjs` 0.28 / `mozjs-sys` 153.8 (Servo's bindings) is the alternative and
+comes with Servo's existing WebIDL→DOM binding generator.
+
+**Trade-off being evaluated.**
+- *V8*: best JIT and wasm performance, Chromium-identical behaviour (compat), but we must write
+  the entire DOM binding layer (WebIDL codegen, GC tracing of DOM nodes, wrapper cache) ourselves,
+  and its heap/GC must cooperate with Blitz's arena DOM. Large binary (tens of MB).
+- *SpiderMonkey via Servo's `script` crate*: reuses a working, spec-tested binding generator and GC
+  integration, but pulls Servo's DOM — which would replace Blitz's DOM, i.e. revisits D1.
+- *Interpreter-first* (e.g. Boa 0.22, pure Rust): small, but far too slow/incompatible for the web.
+
+**Next step (proposed).** A spike measuring, on device: binary size, cold-start, idle memory, and
+Speedometer-subset energy for V8 (jitless and JIT) vs SpiderMonkey. Do not choose on reputation.
+
+## D4. Engine boundary in the app: our own small Kotlin API, not mozilla `concept-engine`
+
+**Finding (verified).** The app already reaches Gecko almost entirely through mozilla-components'
+`concept-engine` abstraction (50 files import it); direct GeckoView types appear in only 5 files
+(`Engine.kt`, `ContentHost.kt`, `ReaderExtractor.kt`, `AddonController.kt`,
+`TangentLoginStorageDelegate.kt`).
+
+**Decision.** Introduce `engine/api` (`BrowserEngine`, `EnginePage`, `EnginePageView`,
+`PageLifecycle`, `EngineCapabilities`) with **no** Gecko or mozilla-components types, a
+`GeckoBrowserEngine` adapter over `concept-engine`, and a `TangentBrowserEngine` backend.
+
+**Why not implement `concept-engine` for Tangent instead?** It would let the whole UI run on Tangent
+immediately, but its surface is Gecko-shaped (WebExtensions, Gecko prompts, tracking-protection
+policies…) and would force us to fake large parts of it — which the brief forbids. The existing UI
+migrates onto `engine/api` screen by screen; `EngineCapabilities` tells each screen what is real.
+
+## D5. Frame production: event-driven, damage-gated, on a dedicated Looper thread
+
+**Decision (implemented).** One `TangentEngine` `HandlerThread` owns all native pages. Choreographer
+callbacks are posted on it only when the page has damage or a fling is running; an idle page posts
+nothing, so the thread sleeps in `epoll`. `Page::render` returns `None` without work when
+undamaged (measured: ~0.3 µs). Flings stop at document edges and below 40 px/s.
+
+**Next (proposed).** `ANativeWindow_setFrameRate` votes (low rate when static, high during
+interaction), ADPF `PerformanceHintManager` sessions for the engine thread, and
+`SurfaceControl` transactions for zero-copy buffer submission (`AHardwareBuffer`).
+
+## D6. Browser chrome: GPUI Mobile — **builds for Android, not integrated**
+
+**Verified.** `gpui-mobile` (itsbalamurali, latest commit 2026-11-26; GPUI = `gpui-pre` 0.3.12 +
+`gpui-pre-wgpu`, wgpu 29 on Vulkan/GLES; licence GPL-3.0/AGPL-3.0 **or Apache-2.0**) cross-compiles
+for `aarch64-linux-android` with `--no-default-features` in ~4 min here.
+
+**Integration blocker (verified from its README/source layout).** Its Android host model is a
+`NativeActivity` subclass (`dev.gpui.mobile.GpuiInputActivity`) that owns the entire window via
+`android-activity`. Tangent's chrome is Compose inside `MainActivity`, with the web content in a
+SurfaceView/EngineView. Using GPUI therefore means either (a) a GPUI-owned activity hosting the web
+content as a child surface — requires GPUI to expose a "platform view" hole-punch for our
+`SurfaceView` (gpui-mobile has a `platform_view.rs`; unverified for our use), or (b) GPUI rendering
+into a `SurfaceView` inside the existing activity — not supported by its host model today.
+
+**Decision.** Per the brief's fallback, the engine is validated with the existing Android UI
+(`EnginePreviewActivity`). GPUI integration is a separate milestone (ROADMAP M3) starting with
+spike (a) in its own activity, measured against the Compose chrome for frame time and energy.
+Also a single-maintainer project: plan to vendor/fork if adopted.
+
+## D7. Threading: sequential by default
+
+Stylo runs sequentially (Blitz default), vello_cpu `multithreading` is **off**. Parallel style/raster
+will be enabled per-workload only after on-device energy measurements show a net win (parallel can
+finish faster but keep big cores awake; we optimise energy per workload, not latency alone).
+
+## D8. Unsafe and FFI
+
+The core crate has zero `unsafe`. The JNI crate's unsafe is confined to handle dereference
+(`page()`), `Box::from_raw` in destroy, and `NativeWindow::from_surface`; the invariants are stated
+in its module docs and enforced by `TangentEnginePage` (single thread, destroy-once). Window buffer
+memory is written via `MaybeUninit` (never read as `&[u8]`). Panics abort (`panic = "abort"`).

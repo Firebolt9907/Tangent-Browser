@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = ["crates/tangent-engine", "crates/tangent-engine-android"]
+
+[workspace.package]
+edition = "2024"
+license-file = "../LICENSE"
+rust-version = "1.91"
+
+[workspace.dependencies]
+blitz-dom = { version = "=0.3.0-beta.6", default-features = false }
+blitz-html = { version = "=0.3.0-beta.6", default-features = false }
+blitz-paint = { version = "=0.3.0-beta.6", default-features = false }
+blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
+anyrender = "0.15"
+anyrender_vello_cpu = { version = "0.19", default-features = false }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

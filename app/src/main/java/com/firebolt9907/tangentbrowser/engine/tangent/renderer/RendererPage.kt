@@ -2,7 +2,6 @@ package com.firebolt9907.tangentbrowser.engine.tangent.renderer
 
 import android.content.res.AssetManager
 import android.util.Log
-import android.view.Choreographer
 import android.view.Surface
 import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
 import com.firebolt9907.tangentbrowser.engine.tangent.FlingAnimator
@@ -15,8 +14,9 @@ import com.firebolt9907.tangentbrowser.engine.tangent.TangentNative
  * One page inside the sandboxed renderer process. Everything here runs on [TangentEngineThread]
  * (the renderer's only engine thread); the native handle never leaves it.
  *
- * Energy contract (unchanged from the in-process design): a Choreographer callback is posted only
- * while the page has damage or a fling is running, and exactly one timer wakeup is pending at a
+ * Energy contract: a frame is requested from the browser process (which owns vsync — isolated
+ * processes cannot open a display event connection) only while the page has damage or a fling is
+ * running, and exactly one timer wakeup is pending at a
  * time, scheduled by [ScriptTimerPolicy].
  */
 internal class RendererPage(
@@ -41,7 +41,6 @@ internal class RendererPage(
     private var surfaceBroken = false
     private val fling = FlingAnimator()
     private var lastFrameNanos = 0L
-    private val frameCallback = Choreographer.FrameCallback { doFrame(it) }
     private val timerRunnable = Runnable { runTimers() }
 
     fun load(html: String, baseUrl: String?, hostFetched: Boolean) {
@@ -153,10 +152,11 @@ internal class RendererPage(
         if (frameScheduled || surface == null || handle == 0L || surfaceBroken) return
         if (lifecycle != PageLifecycle.FOREGROUND) return
         frameScheduled = true
-        Choreographer.getInstance().postFrameCallback(frameCallback)
+        // Vsync comes from the browser process (isolated processes cannot use Choreographer).
+        client.safely { requestFrame() }
     }
 
-    private fun doFrame(frameTimeNanos: Long) {
+    fun doFrame(frameTimeNanos: Long) {
         frameScheduled = false
         val s = surface ?: return
         if (handle == 0L) return

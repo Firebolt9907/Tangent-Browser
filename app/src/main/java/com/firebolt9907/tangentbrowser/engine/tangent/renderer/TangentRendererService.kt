@@ -44,6 +44,7 @@ class TangentRendererService : Service() {
             TangentEngineThread.post { pages[pageId]?.detachSurface(); latch.countDown() }
             latch.await(500, TimeUnit.MILLISECONDS)
         }
+        override fun frame(pageId: Int, frameTimeNanos: Long) = post { pages[pageId]?.doFrame(frameTimeNanos) }
         override fun scrollBy(pageId: Int, dy: Float) = post { pages[pageId]?.scrollBy(dy) }
         override fun fling(pageId: Int, velocityY: Float) = post { pages[pageId]?.fling(velocityY) }
         override fun stopFling(pageId: Int) = post { pages[pageId]?.stopFling() }

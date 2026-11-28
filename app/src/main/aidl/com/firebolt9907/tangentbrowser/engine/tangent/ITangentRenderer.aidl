@@ -25,6 +25,11 @@ interface ITangentRenderer {
     oneway void deliverResource(int pageId, long requestId, in ParcelFileDescriptor data, String error);
     oneway void attachSurface(int pageId, in Surface surface, int width, int height, float density);
     void detachSurface(int pageId);
+    /**
+     * Vsync from the browser process, sent only after the page asked via requestFrame. Isolated
+     * processes cannot open a display event connection, so they cannot use Choreographer.
+     */
+    oneway void frame(int pageId, long frameTimeNanos);
     oneway void scrollBy(int pageId, float dy);
     oneway void fling(int pageId, float velocityY);
     oneway void stopFling(int pageId);

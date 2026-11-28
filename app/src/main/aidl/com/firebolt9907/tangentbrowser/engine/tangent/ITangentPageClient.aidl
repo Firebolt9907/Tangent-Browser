@@ -3,6 +3,8 @@ package com.firebolt9907.tangentbrowser.engine.tangent;
 /** Renderer -> app callbacks for one page. Delivered on binder threads; the app posts to main. */
 oneway interface ITangentPageClient {
     void onDocumentReady(String title);
+    /** The page has damage (or a running fling): deliver one vsync via ITangentRenderer.frame. */
+    void requestFrame();
     /** A link was activated and not cancelled by page script; the app applies its URL policy. */
     void onLinkActivated(String href);
     /**

@@ -395,3 +395,51 @@ tasks.matching {
         it.name.contains("lint", ignoreCase = true)
 }
     .configureEach { dependsOn(prepareBundledUblock) }
+
+/*
+ * Independent Tangent engine (Rust, engine/). Cross-compiled with cargo-ndk into a generated
+ * jniLibs dir. Opt out with -PtangentEngine=false. If cargo / cargo-ndk / the NDK are missing the
+ * task warns and the APK ships without libtangent_engine.so — the app still builds and runs, and
+ * EnginePreviewActivity explains that the engine is absent (TangentNative.isAvailable == false).
+ * The Gecko browser path never depends on this library.
+ */
+val tangentEngineEnabled = project.findProperty("tangentEngine") != "false"
+val tangentEngineJniLibs = layout.buildDirectory.dir("generated/tangentEngineJniLibs")
+val buildTangentEngine by tasks.registering {
+    group = "tangent"
+    description = "Cross-compile engine/crates/tangent-engine-android with cargo-ndk."
+    val engineDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    val outDir = tangentEngineJniLibs.get().asFile
+    val abis = if (project.findProperty("singleAbi") != "false") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
+    val sdkDir = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+        ?: rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
+            ?.firstOrNull { it.startsWith("sdk.dir=") }?.substringAfter("=")
+    val ndkDir = System.getenv("ANDROID_NDK_HOME")?.let(::File)
+        ?: sdkDir?.let { File(it, "ndk").listFiles()?.filter { d -> d.isDirectory }?.maxByOrNull { d -> d.name } }
+    val enabled = tangentEngineEnabled // local copy: the config cache cannot serialize script refs
+    onlyIf { enabled }
+    inputs.dir(File(engineDir, "crates")).withPropertyName("engineSources")
+    inputs.file(File(engineDir, "Cargo.lock")).optional()
+    outputs.dir(outDir)
+    doLast {
+        val cmd = mutableListOf("cargo", "ndk", "-P", "26", "-o", outDir.path)
+        abis.forEach { cmd += listOf("-t", it) }
+        cmd += listOf("build", "--release", "-p", "tangent-engine-android")
+        try {
+            val pb = ProcessBuilder(cmd).directory(engineDir).redirectErrorStream(true)
+            if (ndkDir != null) pb.environment()["ANDROID_NDK_HOME"] = ndkDir.path
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            if (!proc.waitFor(30, TimeUnit.MINUTES) || proc.exitValue() != 0) {
+                logger.warn("[tangent-engine] cargo ndk failed; APK will not contain the engine.\n${out.takeLast(4000)}")
+            } else {
+                logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
+            }
+        } catch (e: Exception) {
+            logger.warn("[tangent-engine] skipped (${e.message}). Install Rust + `cargo install cargo-ndk` to build it.")
+        }
+    }
+}
+android.sourceSets.getByName("main").jniLibs.srcDir(tangentEngineJniLibs.get().asFile)
+tasks.matching { it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs")) }
+    .configureEach { dependsOn(buildTangentEngine) }

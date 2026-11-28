@@ -1,0 +1,87 @@
+package com.firebolt9907.tangentbrowser.engine
+
+import com.firebolt9907.tangentbrowser.engine.api.SessionHistory
+import com.firebolt9907.tangentbrowser.engine.tangent.FlingAnimator
+import com.firebolt9907.tangentbrowser.engine.tangent.TangentUrlPolicy
+import com.firebolt9907.tangentbrowser.engine.tangent.TangentUrlPolicy.Decision
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionHistoryTest {
+    @Test fun pushBackForwardAndTruncate() {
+        val h = SessionHistory()
+        assertFalse(h.canGoBack)
+        h.push("a"); h.push("b"); h.push("c")
+        assertEquals("b", h.back()?.url)
+        assertEquals("a", h.back()?.url)
+        assertNull(h.back())
+        assertTrue(h.canGoForward)
+        assertEquals("b", h.forward()?.url)
+        h.push("d") // new navigation drops forward entry "c"
+        assertEquals(listOf("a", "b", "d"), h.urls())
+        assertFalse(h.canGoForward)
+    }
+
+    @Test fun boundedSize() {
+        val h = SessionHistory(maxEntries = 3)
+        listOf("1", "2", "3", "4").forEach(h::push)
+        assertEquals(listOf("2", "3", "4"), h.urls())
+        assertEquals(2, h.index)
+    }
+
+    @Test fun replaceDoesNotGrowHistory() {
+        val h = SessionHistory()
+        h.push("a"); h.replace("a2")
+        assertEquals(listOf("a2"), h.urls())
+    }
+}
+
+class TangentUrlPolicyTest {
+    private val p = TangentUrlPolicy.ASSET_PREFIX
+
+    @Test fun packagedAssetsLoad() {
+        assertEquals(Decision.Asset("engine-preview/index.html"), TangentUrlPolicy.decide("${p}engine-preview/index.html"))
+        assertEquals(Decision.Asset("a/c.html"), TangentUrlPolicy.decide("${p}a/./b/../c.html#frag"))
+        assertEquals(Decision.Blank, TangentUrlPolicy.decide("about:blank"))
+    }
+
+    @Test fun traversalAndEmptyPathsRefused() {
+        assertTrue(TangentUrlPolicy.decide("${p}../../data/secret") is Decision.Refused)
+        assertTrue(TangentUrlPolicy.decide("${p}a/../../x") is Decision.Refused)
+        assertTrue(TangentUrlPolicy.decide(p) is Decision.Refused)
+    }
+
+    @Test fun unsupportedSchemesAreRefusedNotFaked() {
+        for (u in listOf("https://example.com/", "http://x", "javascript:alert(1)", "file:///data/data/x", "content://a/b")) {
+            assertTrue(u, TangentUrlPolicy.decide(u) is Decision.Refused)
+        }
+    }
+}
+
+class FlingAnimatorTest {
+    @Test fun distanceIsFrameRateIndependentAndTerminates() {
+        fun run(dt: Float): Pair<Float, Int> {
+            val f = FlingAnimator(); f.start(3000f)
+            var total = 0f; var frames = 0
+            while (f.isActive && frames < 10_000) { total += f.step(dt); frames++ }
+            return total to frames
+        }
+        val (d60, n60) = run(1f / 60f)
+        val (d120, n120) = run(1f / 120f)
+        assertEquals(d60, d120, 2f)
+        // Analytical limit v0/k minus the stopped tail (v_stop/k).
+        assertEquals((3000f - 40f) / 4.5f, d60, 10f)
+        assertTrue("fling must stop in bounded frames", n60 < 120 && n120 < 240)
+    }
+
+    @Test fun inactiveProducesNoWork() {
+        val f = FlingAnimator()
+        assertFalse(f.isActive)
+        assertEquals(0f, f.step(0.016f))
+        f.start(10f) // below stop velocity
+        assertFalse(f.isActive)
+    }
+}

@@ -103,6 +103,14 @@
           throwaway task out of recents once it finishes. "Open in Tangent" migrates the page into the
           real browser (MainActivity). See CustomTabActivity.
         -->
+        <!-- Experimental independent engine preview (Settings → Advanced → Experimental).
+             Not exported: it loads packaged pages only and is not a browsing surface. -->
+        <activity
+            android:name=".EnginePreviewActivity"
+            android:exported="false"
+            android:label="Tangent engine preview"
+            android:theme="@style/Theme.TangentBrowser" />
+
         <activity
             android:name=".CustomTabActivity"
             android:exported="true"

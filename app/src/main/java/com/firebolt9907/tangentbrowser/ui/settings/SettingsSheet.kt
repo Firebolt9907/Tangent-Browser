@@ -1245,6 +1245,22 @@ private fun AdvancedSettingsPage(
     }
 
     Spacer(Modifier.height(20.dp))
+
+    SheetSectionHeader("Experimental")
+    Spacer(Modifier.height(8.dp))
+    SheetCard {
+        val context = LocalContext.current
+        SettingsRow(
+            title = "Tangent engine preview",
+            subtitle = "Independent renderer, packaged test pages only — no JS, no network",
+        ) {
+            context.startActivity(
+                android.content.Intent(context, com.firebolt9907.tangentbrowser.EnginePreviewActivity::class.java),
+            )
+        }
+    }
+
+    Spacer(Modifier.height(20.dp))
 }
 
 /**

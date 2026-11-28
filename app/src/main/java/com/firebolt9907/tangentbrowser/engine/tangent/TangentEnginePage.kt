@@ -1,0 +1,160 @@
+package com.firebolt9907.tangentbrowser.engine.tangent
+
+import android.content.res.AssetManager
+import com.firebolt9907.tangentbrowser.engine.api.EnginePage
+import com.firebolt9907.tangentbrowser.engine.api.EnginePageObserver
+import com.firebolt9907.tangentbrowser.engine.api.NavigationState
+import com.firebolt9907.tangentbrowser.engine.api.PageLifecycle
+import com.firebolt9907.tangentbrowser.engine.api.SecurityLevel
+import com.firebolt9907.tangentbrowser.engine.api.SessionHistory
+import java.util.UUID
+import java.util.concurrent.CopyOnWriteArraySet
+
+/**
+ * A Tangent engine page. Public methods may be called from the main thread; all native state is
+ * touched only on [TangentEngineThread] (fields marked "engine thread").
+ */
+internal class TangentEnginePage(
+    private val assets: AssetManager,
+    override val isPrivate: Boolean,
+) : EnginePage {
+    override val id: String = UUID.randomUUID().toString()
+    @Volatile override var navigationState = NavigationState()
+        private set
+    @Volatile override var lifecycle = PageLifecycle.FOREGROUND
+        private set
+    private val observers = CopyOnWriteArraySet<EnginePageObserver>()
+
+    // ---- engine thread ----
+    private var handle = 0L
+    private val history = SessionHistory()
+    private var width = 1
+    private var height = 1
+    private var scale = 1f
+    /** Last loaded document, kept so a DISCARDED page can be restored without re-reading. */
+    private var lastHtml: String? = null
+    private var lastBase: String? = null
+    private var closed = false
+    /** Set by the attached [TangentPageView] (engine thread) to schedule a vsync frame. */
+    var frameRequester: (() -> Unit)? = null
+
+    val nativeHandle: Long get() { TangentEngineThread.assertOnThread(); return handle }
+
+    override fun addObserver(observer: EnginePageObserver) { observers += observer }
+    override fun removeObserver(observer: EnginePageObserver) { observers -= observer }
+
+    override fun load(url: String) = TangentEngineThread.post { navigate(url, push = true) }
+
+    override fun loadData(html: String, baseUrl: String?) = TangentEngineThread.post {
+        val url = baseUrl ?: "about:blank"
+        history.push(url)
+        setDocument(html, baseUrl)
+    }
+
+    override fun goBack() = TangentEngineThread.post { history.back()?.let { navigate(it.url, push = false) } }
+    override fun goForward() = TangentEngineThread.post { history.forward()?.let { navigate(it.url, push = false) } }
+    override fun reload() = TangentEngineThread.post { history.current?.let { navigate(it.url, push = false) } }
+    override fun stopLoading() = Unit // Loads are synchronous local reads; nothing to cancel yet.
+
+    override fun setLifecycle(state: PageLifecycle) {
+        lifecycle = state
+        TangentEngineThread.post {
+            if (closed) return@post
+            when (state) {
+                PageLifecycle.FOREGROUND -> {
+                    if (handle == 0L) lastHtml?.let { setDocument(it, lastBase, notify = false) }
+                    requestFrame()
+                }
+                PageLifecycle.BACKGROUND -> Unit // The view stops scheduling frames; no timers exist yet.
+                PageLifecycle.FROZEN -> if (handle != 0L) TangentNative.nativeTrimMemory(handle)
+                PageLifecycle.DISCARDED -> destroyNative()
+            }
+        }
+    }
+
+    override fun close() = TangentEngineThread.post {
+        closed = true
+        destroyNative()
+        frameRequester = null
+        observers.clear()
+    }
+
+    fun trimMemory() = TangentEngineThread.post { if (handle != 0L) TangentNative.nativeTrimMemory(handle) }
+
+    // ---- engine-thread internals ----
+
+    fun setViewport(w: Int, h: Int, s: Float) {
+        TangentEngineThread.assertOnThread()
+        width = w.coerceAtLeast(1); height = h.coerceAtLeast(1); scale = s
+        if (handle != 0L) TangentNative.nativeResize(handle, width, height, scale)
+        requestFrame()
+    }
+
+    /** Called by the view on tap; returns true if it triggered a navigation. */
+    fun tap(x: Float, y: Float): Boolean {
+        if (handle == 0L) return false
+        val href = TangentNative.nativeTap(handle, x, y) ?: return false
+        navigate(href, push = true)
+        return true
+    }
+
+    fun requestFrame() {
+        if (lifecycle == PageLifecycle.FOREGROUND) frameRequester?.invoke()
+    }
+
+    private fun navigate(url: String, push: Boolean) {
+        if (closed) return
+        when (val d = TangentUrlPolicy.decide(url)) {
+            is TangentUrlPolicy.Decision.Refused -> {
+                // Leave the current document in place and say why — never a silent blank page.
+                TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, d.reason) } }
+            }
+            TangentUrlPolicy.Decision.Blank -> {
+                if (push) history.push(url)
+                setDocument("<html></html>", null)
+            }
+            is TangentUrlPolicy.Decision.Asset -> {
+                val html = try {
+                    assets.open(d.assetPath).bufferedReader().use { it.readText() }
+                } catch (e: java.io.IOException) {
+                    TangentEngineThread.postMain { observers.forEach { it.onLoadError(url, "Not found: ${d.assetPath}") } }
+                    return
+                }
+                if (push) history.push(url)
+                setDocument(html, url)
+            }
+        }
+    }
+
+    private fun setDocument(html: String, baseUrl: String?, notify: Boolean = true) {
+        destroyNative()
+        lastHtml = html; lastBase = baseUrl
+        handle = TangentNative.nativeCreate(html, baseUrl, width, height, scale)
+        val title = TangentNative.nativeTitle(handle).orEmpty()
+        history.current?.title = title
+        if (notify) publish(title)
+        requestFrame()
+    }
+
+    private fun publish(title: String) {
+        val url = history.current?.url ?: "about:blank"
+        val state = NavigationState(
+            url = url,
+            title = title,
+            canGoBack = history.canGoBack,
+            canGoForward = history.canGoForward,
+            loading = false,
+            progress = 100,
+            security = if (url.startsWith(TangentUrlPolicy.ASSET_PREFIX)) SecurityLevel.LOCAL else SecurityLevel.UNKNOWN,
+        )
+        navigationState = state
+        TangentEngineThread.postMain { observers.forEach { it.onNavigationStateChanged(state) } }
+    }
+
+    private fun destroyNative() {
+        if (handle != 0L) {
+            TangentNative.nativeDestroy(handle)
+            handle = 0L
+        }
+    }
+}

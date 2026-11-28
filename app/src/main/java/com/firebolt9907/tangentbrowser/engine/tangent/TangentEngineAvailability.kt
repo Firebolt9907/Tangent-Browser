@@ -12,8 +12,11 @@ import android.util.Log
  * process; loading it into the browser process (next to GeckoView) crashed the Settings sheet.
  */
 object TangentEngineAvailability {
-    /** The renderer sandbox hands frames over in SharedMemory (API 27+). */
-    const val MIN_SDK = 27
+    /**
+     * API 28: the engine links getrandom/aligned_alloc (API 28 in bionic), and the renderer sandbox
+     * hands frames over in SharedMemory (27). Enforced at build time by check-android-symbols.sh.
+     */
+    const val MIN_SDK = 28
 
     fun isAvailable(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < MIN_SDK) return false

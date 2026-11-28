@@ -480,6 +480,17 @@ val buildTangentEngine by tasks.registering {
                         ProcessBuilder(strip.path, "--strip-unneeded", so.path).inheritIO().start().waitFor()
                     }
                 }
+                // Fail the build (not the phone) on symbols Android cannot resolve at load time.
+                if (ndkDir != null) {
+                    val libs = outDir.walkTopDown().filter { it.name.endsWith(".so") }.map { it.path }.toList()
+                    val check = ProcessBuilder(listOf("bash", File(engineDir, "tools/check-android-symbols.sh").path, ndkDir.path, "28") + libs)
+                        .redirectErrorStream(true).start()
+                    val report = check.inputStream.bufferedReader().readText()
+                    if (check.waitFor() != 0) {
+                        outDir.deleteRecursively()
+                        throw GradleException("[tangent-engine] unresolved native symbols:\n$report")
+                    }
+                }
                 logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
             }
         } catch (e: Exception) {

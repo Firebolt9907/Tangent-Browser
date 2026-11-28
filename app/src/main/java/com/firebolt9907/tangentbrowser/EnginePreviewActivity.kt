@@ -153,14 +153,21 @@ class EnginePreviewActivity : ComponentActivity() {
         android.app.AlertDialog.Builder(this)
             .setTitle("Renderer crashed")
             .setMessage(message)
-            .setPositiveButton("Share crash report") { _, _ ->
+            .setPositiveButton("Copy report") { _, _ ->
+                val clipboard = getSystemService(android.content.ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "Tangent renderer crash report",
+                    com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.text(report),
+                ))
+                Toast.makeText(this, "Crash report copied", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Share") { _, _ ->
                 startActivity(android.content.Intent.createChooser(
                     com.firebolt9907.tangentbrowser.engine.tangent.RendererCrashReports.shareIntent(this@EnginePreviewActivity, report),
                     "Share crash report",
                 ))
             }
             .setNegativeButton("Switch to Gecko") { _, _ -> switchToGecko() }
-            .setNeutralButton("Close", null)
             .show()
     }
 

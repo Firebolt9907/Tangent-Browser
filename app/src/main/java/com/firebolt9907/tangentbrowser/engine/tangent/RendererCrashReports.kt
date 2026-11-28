@@ -95,6 +95,12 @@ object RendererCrashReports {
         "device=${Build.MANUFACTURER} ${Build.MODEL} sdk=${Build.VERSION.SDK_INT} abi=${Build.SUPPORTED_ABIS.joinToString()}\n" +
             "build=${Build.FINGERPRINT}\napp=${context.packageName}\n"
 
+    /** The report's text files (not the binary tombstone) as one string, e.g. for the clipboard. */
+    fun text(report: Report): String = report.files
+        .filter { it.name.endsWith(".txt") }
+        .joinToString("\n\n") { f -> runCatching { f.readText() }.getOrDefault("") }
+        .take(200_000) // clipboard-safe size
+
     /** Share sheet for a report (e.g. to send it to the developer). */
     fun shareIntent(context: Context, report: Report): Intent {
         val uris = ArrayList(report.files.map {

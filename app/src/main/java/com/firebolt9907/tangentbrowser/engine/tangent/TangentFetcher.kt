@@ -23,11 +23,27 @@ internal class TangentFetcher(context: Context) {
 
     class Response(val file: File, val finalUrl: String, val contentType: String?, val charset: Charset)
 
-    fun fetch(url: String, onDone: (Result<Response>) -> Unit) {
-        pool.execute { onDone(runCatching { fetchBlocking(url) }) }
+    /** [onProgress] (fetch thread, throttled) gets bytes received and the declared length or -1. */
+    fun fetch(url: String, onProgress: ((Long, Long) -> Unit)? = null, onDone: (Result<Response>) -> Unit) {
+        pool.execute { onDone(runCatching { fetchBlocking(url, onProgress) }) }
     }
 
-    private fun fetchBlocking(start: String): Response {
+    /**
+     * Hand [text] to the renderer as a read-only UTF-8 file descriptor. Binder cannot carry a
+     * multi-megabyte String (TransactionTooLargeException, ~1 MB limit), and real pages exceed it.
+     * The file is unlinked at once; the fd keeps the bytes alive until the renderer closes it.
+     */
+    fun spool(text: String): android.os.ParcelFileDescriptor {
+        val f = File.createTempFile("doc", ".html", dir)
+        try {
+            f.writeText(text, Charsets.UTF_8)
+            return android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+        } finally {
+            f.delete()
+        }
+    }
+
+    private fun fetchBlocking(start: String, onProgress: ((Long, Long) -> Unit)?): Response {
         var url = start
         repeat(MAX_REDIRECTS) {
             check(TangentUrlPolicy.isFetchable(url)) { "Blocked URL: $url" }
@@ -55,10 +71,16 @@ internal class TangentFetcher(context: Context) {
                         out.outputStream().use { o ->
                             val buf = ByteArray(64 * 1024)
                             var total = 0L
+                            var reported = 0L
+                            onProgress?.invoke(0, len)
                             while (true) {
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 total += n
+                                if (onProgress != null && total - reported >= PROGRESS_STEP) {
+                                    reported = total
+                                    onProgress(total, len)
+                                }
                                 if (total > MAX_BYTES) throw IOException("Response too large")
                                 o.write(buf, 0, n)
                             }
@@ -84,6 +106,7 @@ internal class TangentFetcher(context: Context) {
     companion object {
         const val MAX_BYTES = 32L * 1024 * 1024 // matches the renderer's cap
         const val MAX_REDIRECTS = 10
+        const val PROGRESS_STEP = 128L * 1024
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)"
     }
 }

@@ -42,10 +42,19 @@ internal class TangentEnginePage(
     /** Increments per navigation so a slow fetch cannot overwrite a newer one. */
     private var navigationSeq = 0
 
+    // Load progress, from real stages only (main thread): document download (0-60%), hand-off and
+    // parse (60-70%), then subresources completed / requested (70-100%).
+    private var loadStartMs = 0L
+    private var documentReady = false
+    private val pendingResources = HashSet<Long>()
+    private var resourcesRequested = 0
+    private var resourcesFailed = 0
+
     private val client = object : ITangentPageClient.Stub() {
         override fun onDocumentReady(title: String?) = renderer.postMain {
             if (closed) return@postMain
             history.current?.title = title.orEmpty()
+            documentReady = true
             publish(title.orEmpty())
         }
         override fun requestFrame() = renderer.postMain { if (!closed) frameSink?.onFrameRequested() }
@@ -56,6 +65,11 @@ internal class TangentEnginePage(
         override fun requestResource(requestId: Long, url: String?) {
             // Broker: the renderer asks, the browser process decides and fetches.
             val target = url.orEmpty()
+            renderer.postMain {
+                if (closed) return@postMain
+                if (pendingResources.add(requestId)) resourcesRequested++
+                publishProgress()
+            }
             if (!TangentUrlPolicy.isFetchable(target)) {
                 renderer.postMain { deliver(requestId, null, "Blocked by policy") }
                 return
@@ -89,7 +103,7 @@ internal class TangentEnginePage(
             if (reload) {
                 // Android rebinds the service; re-create this page there and restore the document.
                 renderer.call { it.createPage(pageId, client) }
-                current?.let { (html, base, net) -> renderer.call { it.loadDocument(pageId, html, base, net) } }
+                current?.let { (html, base, net) -> sendDocument(html, base, net) }
             }
         }
     }
@@ -107,6 +121,7 @@ internal class TangentEnginePage(
     override fun loadData(html: String, baseUrl: String?) {
         if (closed) return
         history.push(baseUrl ?: "about:blank")
+        loadStartMs = android.os.SystemClock.elapsedRealtime()
         send(html, baseUrl)
     }
 
@@ -135,6 +150,10 @@ internal class TangentEnginePage(
 
     private fun deliver(requestId: Long, pfd: android.os.ParcelFileDescriptor?, error: String?) {
         if (closed) { pfd?.close(); return }
+        if (pendingResources.remove(requestId)) {
+            if (pfd == null) resourcesFailed++
+            publishProgress()
+        }
         renderer.call { r ->
             try { r.deliverResource(pageId, requestId, pfd, error) } finally { pfd?.close() }
         }
@@ -144,10 +163,13 @@ internal class TangentEnginePage(
     private fun navigate(url: String, commitHistory: () -> Unit) {
         if (closed) return
         val seq = ++navigationSeq
+        loadStartMs = android.os.SystemClock.elapsedRealtime()
         when (val d = TangentUrlPolicy.decide(url)) {
             is TangentUrlPolicy.Decision.Network -> {
                 setLoading(url)
-                fetcher.fetch(d.url) { result ->
+                fetcher.fetch(d.url, onProgress = { got, total ->
+                    renderer.postMain { if (!closed && seq == navigationSeq) downloadProgress(got, total) }
+                }) { result ->
                     val doc = result.mapCatching { r ->
                         try { r.file.readText(r.charset) to r.finalUrl } finally { r.file.delete() }
                     }
@@ -160,7 +182,11 @@ internal class TangentEnginePage(
                                 send(html, finalUrl, hostFetched = true)
                             },
                             onFailure = { e ->
-                                navigationState = navigationState.copy(loading = false)
+                                navigationState = navigationState.copy(
+                                    loading = false,
+                                    progress = 0,
+                                    progressDetail = "Failed: ${e.message ?: "network error"}",
+                                )
                                 observers.forEach { it.onLoadError(url, e.message ?: "Network error") }
                                 observers.forEach { it.onNavigationStateChanged(navigationState) }
                             },
@@ -188,24 +214,77 @@ internal class TangentEnginePage(
     }
 
     private fun send(html: String, baseUrl: String?, hostFetched: Boolean = false) {
+        documentReady = false
+        pendingResources.clear()
+        resourcesRequested = 0
+        resourcesFailed = 0
+        navigationState = navigationState.copy(
+            loading = true,
+            progress = 62,
+            progressDetail = "Parsing ${formatBytes(html.length.toLong())} of HTML…",
+        )
+        observers.forEach { it.onNavigationStateChanged(navigationState) }
         current = Triple(html, baseUrl, hostFetched)
-        renderer.call { it.loadDocument(pageId, html, baseUrl, hostFetched) }
+        sendDocument(html, baseUrl, hostFetched)
+    }
+
+    private fun sendDocument(html: String, baseUrl: String?, hostFetched: Boolean) {
+        val pfd = try {
+            fetcher.spool(html)
+        } catch (e: java.io.IOException) {
+            observers.forEach { it.onLoadError(baseUrl ?: "about:blank", "Could not hand the page to the renderer: ${e.message}") }
+            return
+        }
+        renderer.call { r ->
+            try { r.loadDocument(pageId, pfd, baseUrl, hostFetched) } finally { pfd.close() }
+        }
     }
 
     private fun setLoading(url: String) {
-        navigationState = navigationState.copy(loading = true, progress = 10)
+        navigationState = navigationState.copy(loading = true, progress = 2, progressDetail = "Connecting…")
         observers.forEach { it.onNavigationStateChanged(navigationState) }
+    }
+
+    private fun downloadProgress(got: Long, total: Long) {
+        val fraction = if (total > 0) (got.toDouble() / total).coerceIn(0.0, 1.0)
+        else 1 - kotlin.math.exp(-got / (2.0 * 1024 * 1024)) // unknown length: honest-ish curve
+        val detail = if (total > 0) "Downloading ${formatBytes(got)} / ${formatBytes(total)}"
+        else "Downloading ${formatBytes(got)}"
+        navigationState = navigationState.copy(loading = true, progress = 5 + (55 * fraction).toInt(), progressDetail = detail)
+        observers.forEach { it.onNavigationStateChanged(navigationState) }
+    }
+
+    /** Re-publish after a subresource was requested or finished (only once the document exists). */
+    private fun publishProgress() {
+        if (documentReady) publish(navigationState.title)
+    }
+
+    private fun formatBytes(n: Long): String = when {
+        n >= 1024 * 1024 -> String.format(java.util.Locale.US, "%.1f MB", n / (1024.0 * 1024))
+        n >= 1024 -> "${n / 1024} KB"
+        else -> "$n B"
     }
 
     private fun publish(title: String) {
         val url = history.current?.url ?: "about:blank"
+        val done = resourcesRequested - pendingResources.size
+        val loading = pendingResources.isNotEmpty()
+        val progress = if (resourcesRequested == 0) 100 else 70 + 30 * done / resourcesRequested
+        val failed = if (resourcesFailed > 0) ", $resourcesFailed failed" else ""
+        val detail = if (loading) {
+            "Resources $done / $resourcesRequested$failed"
+        } else {
+            val secs = (android.os.SystemClock.elapsedRealtime() - loadStartMs) / 1000.0
+            String.format(java.util.Locale.US, "Done in %.1f s · %d resources%s", secs, resourcesRequested, failed)
+        }
         val state = NavigationState(
             url = url,
             title = title,
             canGoBack = history.canGoBack,
             canGoForward = history.canGoForward,
-            loading = false,
-            progress = 100,
+            loading = loading,
+            progress = progress,
+            progressDetail = detail,
             security = when {
                 url.startsWith(TangentUrlPolicy.ASSET_PREFIX) -> SecurityLevel.LOCAL
                 url.startsWith("https://") -> SecurityLevel.SECURE // platform TLS, fails closed

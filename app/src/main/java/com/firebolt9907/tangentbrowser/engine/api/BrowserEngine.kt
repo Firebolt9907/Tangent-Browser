@@ -68,6 +68,8 @@ data class NavigationState(
     val canGoForward: Boolean = false,
     val loading: Boolean = false,
     val progress: Int = 0,
+    /** Human-readable load stage behind [progress] (e.g. "Downloading 1.2 / 6.7 MB"); optional. */
+    val progressDetail: String = "",
     val security: SecurityLevel = SecurityLevel.UNKNOWN,
 )
 

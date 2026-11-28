@@ -38,6 +38,8 @@ class EnginePreviewActivity : ComponentActivity() {
     private var page: EnginePage? = null
     private var pageView: EnginePageView? = null
     private lateinit var titleView: TextView
+    private lateinit var progressBar: android.widget.ProgressBar
+    private lateinit var progressText: TextView
     private var addressView: android.widget.EditText? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,12 +113,31 @@ class EnginePreviewActivity : ComponentActivity() {
         }
         addressView = address
         root.addView(address, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // Load progress (debugging aid): percentage from real stages plus what the engine is doing.
+        progressBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            isIndeterminate = false
+        }
+        root.addView(progressBar, LinearLayout.LayoutParams(MATCH_PARENT, (4 * resources.displayMetrics.density).toInt()))
+        progressText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.DKGRAY)
+            setPadding(40, 6, 40, 6)
+            contentDescription = "Page load progress"
+        }
+        root.addView(progressText, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(v.view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         setContentView(root)
         v.attach(p)
         p.addObserver(object : EnginePageObserver {
             override fun onNavigationStateChanged(state: NavigationState) {
-                titleView.text = if (state.loading) "Loading…" else state.title.ifEmpty { state.url }
+                titleView.text = if (state.loading) "Loading ${state.progress}%…" else state.title.ifEmpty { state.url }
+                progressBar.progress = state.progress
+                progressBar.visibility = if (state.loading) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                progressText.text = buildString {
+                    append(state.progress).append('%')
+                    if (state.progressDetail.isNotEmpty()) append(" · ").append(state.progressDetail)
+                }
                 addressView?.takeUnless { it.hasFocus() }?.setText(state.url)
             }
             override fun onLoadError(url: String, message: String) {

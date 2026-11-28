@@ -41,8 +41,10 @@ class TangentRendererService : Service() {
             if (client != null) pages.put(pageId, RendererPage(assets, client))?.destroy()
         }
         override fun destroyPage(pageId: Int) = post { pages.remove(pageId)?.destroy() }
-        override fun loadDocument(pageId: Int, html: String?, baseUrl: String?, hostFetched: Boolean) = post {
-            pages[pageId]?.load(html.orEmpty(), baseUrl, hostFetched)
+        override fun loadDocument(pageId: Int, html: android.os.ParcelFileDescriptor?, baseUrl: String?, hostFetched: Boolean) = post {
+            val text = html?.let { readDocument(it) }
+            val page = pages[pageId]
+            if (page != null && text != null) page.load(text, baseUrl, hostFetched)
         }
         override fun deliverResource(pageId: Int, requestId: Long, data: android.os.ParcelFileDescriptor?, error: String?) = post {
             val page = pages[pageId]
@@ -71,6 +73,25 @@ class TangentRendererService : Service() {
     }
 
     private fun post(block: () -> Unit) = TangentEngineThread.post(block)
+
+    /** Read a document handed over as a file descriptor (closes it). Capped like the broker. */
+    private fun readDocument(pfd: android.os.ParcelFileDescriptor): String? = runCatching {
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                check(out.size() <= MAX_DOCUMENT_BYTES) { "document too large" }
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }.onFailure { android.util.Log.w("TangentRenderer", "could not read document", it) }.getOrNull()
+
+    private companion object {
+        const val MAX_DOCUMENT_BYTES = 64 * 1024 * 1024 // UTF-8 of a 32 MB (broker cap) document
+    }
 
     override fun onBind(intent: Intent): IBinder = binder
 

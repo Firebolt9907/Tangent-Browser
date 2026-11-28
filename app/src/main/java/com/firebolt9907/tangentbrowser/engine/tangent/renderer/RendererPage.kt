@@ -205,7 +205,7 @@ internal class RendererPage(
         if (handle == 0L) return
         TangentNative.nativeTakeConsole(handle)?.lineSequence()?.forEach { line ->
             val level = when (line.substringBefore('\t')) { "error" -> 2; "warn" -> 1; else -> 0 }
-            client.safely { onConsole(level, line.substringAfter('\t')) }
+            client.safely { onConsole(level, line.substringAfter('\t').take(4000)) } // keep Binder parcels small
         }
         drainRequests()
         if (TangentNative.nativeNeedsFrame(handle)) {

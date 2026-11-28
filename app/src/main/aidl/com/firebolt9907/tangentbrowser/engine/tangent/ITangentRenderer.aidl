@@ -23,7 +23,9 @@ interface ITangentRenderer {
      * Replace the page's document. baseUrl resolves links. hostFetched: subresources are requested
      * from the app (ITangentPageClient.requestResource) instead of read from packaged assets.
      */
-    oneway void loadDocument(int pageId, String html, String baseUrl, boolean hostFetched);
+    // The document travels as a UTF-8 file descriptor, never a String: a real page (cnn.com's home
+    // page is ~6.7 MB) is far over Binder's ~1 MB transaction limit.
+    oneway void loadDocument(int pageId, in ParcelFileDescriptor html, String baseUrl, boolean hostFetched);
     /** Answer requestResource: a read-only fd with the body, or null data plus an error. */
     oneway void deliverResource(int pageId, long requestId, in ParcelFileDescriptor data, String error);
     /**

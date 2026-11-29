@@ -25,6 +25,9 @@ internal class TangentEnginePage(
     /** Cookies and localStorage live in the browser process; private pages use in-memory ones. */
     private val jar get() = webData.cookies(isPrivate)
     private val storage get() = webData.storage(isPrivate)
+    private val webSockets = TangentWebSockets({ jar }) { json ->
+        renderer.postMain { if (!closed) renderer.call { it.hostMessage(pageId, "ws", json) } }
+    }
     override val id: String = UUID.randomUUID().toString()
     val pageId: Int = renderer.newPageId()
     override var navigationState = NavigationState()
@@ -131,7 +134,12 @@ internal class TangentEnginePage(
                         history.replace(data)
                         publish(navigationState.title)
                     }
+                    // location.href / assign / replace / reload: a navigation request from script;
+                    // the same URL policy as link activations applies.
+                    "navigate" -> navigate(data) { history.push(data) }
+                    "navigate-replace" -> navigate(data) { history.replace(data) }
                     "cookie" -> jar.set(docUrl, data, docUrl, fromScript = true)
+                    "ws-open", "ws-send", "ws-close" -> webSockets.handle(kind, data, docUrl)
                     "storage" -> TangentWebData.originOf(docUrl)?.let { storage.apply(it, data) }
                 }
             }
@@ -191,6 +199,7 @@ internal class TangentEnginePage(
     override fun close() {
         if (closed) return
         closed = true
+        webSockets.closeAll()
         renderer.removeDeathListener(onRendererDeath)
         frameSink = null
         renderer.call { it.destroyPage(pageId) }
@@ -287,6 +296,7 @@ internal class TangentEnginePage(
     }
 
     private fun send(html: String, baseUrl: String?, hostFetched: Boolean = false) {
+        webSockets.closeAll() // a new document: the old one's sockets end
         documentReady = false
         pendingResources.clear()
         resourcesRequested = 0

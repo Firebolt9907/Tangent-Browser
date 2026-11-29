@@ -275,3 +275,17 @@ fn css_supports_uses_the_real_parser() {
     assert_eq!(eval(&mut h, "[CSS.supports('display', 'grid'), CSS.supports('display', 'nonsense'), CSS.supports('(display: flex) and (gap: 1px)'), CSS.supports('not (color: banana)'), CSS.supports('selector(:has(a))')].join()"),
         "true,false,true,true,true");
 }
+
+#[test]
+fn websocket_runs_through_the_embedder() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    eval(&mut h, "window.log = []; const ws = new WebSocket('wss://chat.test/s'); ws.onopen = () => { log.push('open'); ws.send('hi'); }; ws.onmessage = (e) => log.push('msg:' + e.data); ws.onclose = (e) => log.push('close:' + e.code);");
+    let ev = h.take_host_events();
+    assert_eq!(ev[0].0, "ws-open");
+    assert!(ev[0].1.contains("wss://chat.test/s"), "{ev:?}");
+    h.host_message("ws", r#"{"id":1,"ev":"open","protocol":""}"#);
+    h.host_message("ws", r#"{"id":1,"ev":"message","text":"hello"}"#);
+    h.host_message("ws", r#"{"id":1,"ev":"close","code":1000,"reason":"","clean":true}"#);
+    assert_eq!(eval(&mut h, "log.join()"), "open,msg:hello,close:1000");
+    assert!(h.take_host_events().iter().any(|(k, d)| k == "ws-send" && d.contains("\"text\":\"hi\"")));
+}

@@ -48,7 +48,8 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | `location` setters (`hash`, `href`, `assign`, `replace`, `reload`), `hashchange` | tested | Fragment-only changes are same-document; other changes ask the browser process to navigate. |
 | `DOMParser`, `document.implementation.createHTMLDocument` | works | HTML parsed into a detached tree behind a Document-like object (no XML parser yet). |
 | Speedometer 3.1 | works | Runs to completion and produces a score (host). Device timings: see BENCHMARKS.md. |
-| IndexedDB, Service Workers, Workers, WebSockets | no | |
+| `WebSocket` | tested | Socket owned by the browser process (OkHttp): ws/wss only, private-network protection, page Origin, first-party cookies, 32 sockets/page, 256 KB messages. |
+| IndexedDB, Service Workers, Workers | no | |
 | Custom elements, `MutationObserver`, `DocumentFragment`, `cloneNode`, `insertAdjacent*` | tested | Shadow DOM is approximated as light DOM (`attachShadow` returns the host): content renders, encapsulation and `<slot>` distribution do not. |
 | Layout queries: `getBoundingClientRect`, `offset*`/`client*`, `getComputedStyle`, `elementFromPoint` | tested | Forced style + layout, like a browser. |
 | `IntersectionObserver`, `ResizeObserver` | works | From real layout; re-checked when the viewport scrolls. |

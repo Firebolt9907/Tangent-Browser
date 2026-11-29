@@ -1097,6 +1097,61 @@
 
   const hostMessageHandlers = new Map(); // kind -> fn(data), e.g. WebSocket events
 
+  // ---- WebSocket (the socket itself lives in the browser process) ----------------------------
+  const sockets = new Map();
+  let nextSocketId = 1;
+  const b64FromBytes = (bytes) => { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(s); };
+  class CloseEvent extends Event {
+    constructor(type, init = {}) { super(type, init); this.code = init.code ?? 0; this.reason = init.reason ?? ''; this.wasClean = !!init.wasClean; }
+  }
+  class WebSocket extends EventTarget {
+    constructor(url, protocols = []) {
+      super();
+      const u = new URL(String(url), pageUrl());
+      if (u.protocol === 'http:') u.protocol = 'ws:'; else if (u.protocol === 'https:') u.protocol = 'wss:';
+      if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw new DOMException(`The URL's scheme must be either 'ws' or 'wss'.`, 'SyntaxError');
+      if (u.hash) throw new DOMException('The URL contains a fragment identifier.', 'SyntaxError');
+      Object.assign(this, { url: u.href, readyState: 0, protocol: '', extensions: '', bufferedAmount: 0, binaryType: 'blob', _id: nextSocketId++ });
+      sockets.set(this._id, this);
+      tg.hostEvent('ws-open', JSON.stringify({ id: this._id, url: u.href, protocols: [].concat(protocols).map(String) }));
+    }
+    send(data) {
+      if (this.readyState === 0) throw new DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", 'InvalidStateError');
+      if (this.readyState !== 1) return;
+      if (typeof data === 'string') tg.hostEvent('ws-send', JSON.stringify({ id: this._id, text: data }));
+      else tg.hostEvent('ws-send', JSON.stringify({ id: this._id, b64: b64FromBytes(toBytes(data)) }));
+    }
+    close(code = 1000, reason = '') {
+      if (this.readyState >= 2) return;
+      this.readyState = 2;
+      tg.hostEvent('ws-close', JSON.stringify({ id: this._id, code, reason: String(reason) }));
+    }
+  }
+  for (const [k, v] of Object.entries({ CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 })) { WebSocket[k] = v; WebSocket.prototype[k] = v; }
+  hostMessageHandlers.set('ws', (json) => {
+    const m = JSON.parse(json);
+    const ws = sockets.get(m.id);
+    if (!ws) return;
+    switch (m.ev) {
+      case 'open': ws.readyState = 1; ws.protocol = m.protocol || ''; invoke(ws, new Event('open')); break;
+      case 'message': {
+        let data = m.text;
+        if (m.b64 !== undefined) { const raw = atob(m.b64); const b = Uint8Array.from(raw, (c) => c.charCodeAt(0)); data = ws.binaryType === 'arraybuffer' ? b.buffer : new Blob([b]); }
+        if (ws.readyState === 1) invoke(ws, new MessageEvent('message', { data, origin: new URL(ws.url).origin }));
+        break;
+      }
+      case 'error':
+        ws.readyState = 3; sockets.delete(m.id);
+        invoke(ws, new Event('error'));
+        invoke(ws, new CloseEvent('close', { code: 1006, reason: '', wasClean: false }));
+        break;
+      case 'close':
+        ws.readyState = 3; sockets.delete(m.id);
+        invoke(ws, new CloseEvent('close', { code: m.code, reason: m.reason, wasClean: !!m.clean }));
+        break;
+    }
+  });
+
   // ---- module hooks -------------------------------------------------------------------------
   const webHooks = {
     netDone(id, ok, status, body, err, headers, url) {
@@ -1139,7 +1194,7 @@
     HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement, HTMLMediaElement, HTMLTemplateElement,
     ...Object.fromEntries(Object.values(elementClasses).filter((c) => c !== HTMLElement).map((c) => [c.name, c])),
     NodeFilter, DOMRect, DOMRectReadOnly: DOMRect, MutationObserver, MutationRecord, customElements,
-    TextEncoder, TextDecoder, btoa, atob, Blob, File, FormData, CSSStyleSheet, DOMParser,
+    TextEncoder, TextDecoder, btoa, atob, Blob, File, FormData, CSSStyleSheet, DOMParser, WebSocket, CloseEvent,
     fetch, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, AbortController, AbortSignal,
     localStorage, sessionStorage, history, queueMicrotask, structuredClone, postMessage, reportError,
     MessageChannel, MessagePort, MessageEvent, BroadcastChannel, requestIdleCallback, cancelIdleCallback,

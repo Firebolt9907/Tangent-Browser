@@ -71,6 +71,7 @@ mozilla-feature-customtabs = { group = "org.mozilla.components", name = "feature
 mozilla-feature-syncedtabs = { group = "org.mozilla.components", name = "feature-syncedtabs", version.ref = "mozillaComponents" }
 mozilla-lib-fetch-httpurlconnection = { group = "org.mozilla.components", name = "lib-fetch-httpurlconnection", version.ref = "mozillaComponents" }
 mozilla-lib-publicsuffixlist = { group = "org.mozilla.components", name = "lib-publicsuffixlist", version.ref = "mozillaComponents" }
+okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version = "4.12.0" }
 mozilla-service-firefox-accounts = { group = "org.mozilla.components", name = "service-firefox-accounts", version.ref = "mozillaComponents" }
 mozilla-feature-push = { group = "org.mozilla.components", name = "feature-push", version.ref = "mozillaComponents" }
 mozilla-feature-accounts-push = { group = "org.mozilla.components", name = "feature-accounts-push", version.ref = "mozillaComponents" }

@@ -8,4 +8,5 @@ license-file.workspace = true
 v8 = "=152.2.0"
 blitz-dom.workspace = true
 blitz-html.workspace = true
+blitz-traits.workspace = true
 url = "2.5"

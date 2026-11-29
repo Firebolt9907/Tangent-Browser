@@ -125,10 +125,12 @@ impl ScriptHost {
     /// `Page` drives [`document_scripts`](Self::document_scripts) itself), then fire
     /// `DOMContentLoaded` and `load`.
     pub fn run_document_scripts(&mut self) {
-        for s in self.document_scripts() {
+        for (node, s) in self.document_scripts() {
             match s {
                 DocScript::Inline(text) => {
+                    self.set_current_script(Some(node));
                     let _ = self.eval(&text);
+                    self.set_current_script(None);
                 }
                 DocScript::External(src) => self.report("warn", format!("External script not loaded: {src}")),
                 DocScript::Unsupported(why) => self.report("warn", why),
@@ -137,9 +139,9 @@ impl ScriptHost {
         self.fire_load_events();
     }
 
-    /// The document's `<script>` elements in tree order, classified. Data blocks
-    /// (`application/json`, templates, …) are not scripts and are omitted.
-    pub fn document_scripts(&self) -> Vec<DocScript> {
+    /// The document's `<script>` elements in tree order with their element ids, classified. Data
+    /// blocks (`application/json`, templates, …) are not scripts and are omitted.
+    pub fn document_scripts(&self) -> Vec<(NodeId, DocScript)> {
         let doc = self.state.doc.borrow();
         let base: &BaseDocument = &doc;
         let Ok(ids) = base.query_selector_all("script") else { return vec![] };
@@ -153,15 +155,15 @@ impl ScriptHost {
                     return None;
                 }
                 if ty == "module" {
-                    return Some(DocScript::Unsupported(format!(
+                    return Some((id, DocScript::Unsupported(format!(
                         "Module scripts are not supported yet{}",
                         src.as_deref().map(|s| format!(": {s}")).unwrap_or_default()
-                    )));
+                    ))));
                 }
-                Some(match src {
+                Some((id, match src {
                     Some(src) => DocScript::External(base.base_url().join(&src).map(|u| u.to_string()).unwrap_or(src)),
                     None => DocScript::Inline(node.text_content()),
-                })
+                }))
             })
             .collect()
     }
@@ -175,6 +177,13 @@ impl ScriptHost {
             }
             msg
         })
+    }
+
+    /// Set `document.currentScript` (the `<script>` element now executing; `None` between
+    /// scripts). Bundlers such as webpack derive their asset base URL from it ("Automatic
+    /// publicPath is not supported in this browser" without it — seen on cnn.com).
+    pub fn set_current_script(&mut self, node: Option<NodeId>) {
+        self.call_hook("setCurrentScript", |s| vec![v8::Number::new(s, node.map_or(-1.0, id_js)).into()]);
     }
 
     /// Fire `DOMContentLoaded` then `load` (after all scripts have run).
@@ -460,6 +469,23 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let st = state(s);
             let id = st.doc.borrow().root_node().id;
             rv.set(v8::Number::new(s, id_js(id)).into());
+        },
+        "viewport" => |s: &mut v8::PinScope, _a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // [css width, css height, device pixel ratio, dark color scheme (0/1)]
+            let st = state(s);
+            let v = {
+                let doc = st.doc.borrow();
+                let vp = doc.viewport();
+                let ratio = (vp.hidpi_scale * vp.zoom).max(0.01);
+                [
+                    vp.window_size.0 as f64 / ratio as f64,
+                    vp.window_size.1 as f64 / ratio as f64,
+                    ratio as f64,
+                    matches!(vp.color_scheme, blitz_traits::shell::ColorScheme::Dark) as u8 as f64,
+                ]
+            };
+            let elems: Vec<v8::Local<v8::Value>> = v.iter().map(|&n| v8::Number::new(s, n).into()).collect();
+            rv.set(v8::Array::new_with_elements(s, &elems).into());
         },
         "byId" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
             let st = state(s);

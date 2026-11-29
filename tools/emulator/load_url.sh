@@ -5,7 +5,8 @@
 set -u
 A=${ADB:-/opt/android-sdk/platform-tools/adb}; P=com.firebolt9907.tangentbrowser.engine
 URL=$1; WAIT=${2:-60}; OUT=${3:-/tmp/tangent-shots}; mkdir -p "$OUT"
-dump() { $A shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; $A shell cat /sdcard/ui.xml; }
+# Delete first: a failed dump (busy UI) would otherwise re-read the previous site's file.
+dump() { $A shell rm -f /sdcard/ui.xml; $A shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; $A shell cat /sdcard/ui.xml 2>/dev/null; }
 # Open by intent: MainActivity forwards http(s) data to the engine browser when Tangent is chosen.
 # (Typing into the address bar is unreliable under software emulation: taps can be dropped and
 # leave focus on "Switch to Gecko".)

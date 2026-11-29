@@ -290,11 +290,36 @@
     // Reflected form/link properties that scripts commonly touch.
     get href() { const h = this.getAttribute('href'); return h === null ? '' : new URL(h, location.href).href; }
     set href(v) { this.setAttribute('href', v); }
+    // URL-valued: the resolved absolute URL ('' when absent), like href.
+    get src() { const v = this.getAttribute('src'); return v === null ? '' : new URL(v, location.href).href; }
+    set src(v) { this.setAttribute('src', v); }
     get value() { return this.getAttribute('value') ?? ''; }
     set value(v) { this.setAttribute('value', v); }
     get hidden() { return this.hasAttribute('hidden'); }
     set hidden(v) { this.toggleAttribute('hidden', !!v); }
   }
+  // Reflected content attributes (HTML "reflect" rules): plain strings and booleans.
+  for (const name of ['type', 'name', 'rel', 'alt', 'title', 'lang', 'dir', 'target', 'placeholder', 'charset', 'media', 'integrity']) {
+    Object.defineProperty(Element.prototype, name, {
+      get() { return this.getAttribute(name) ?? ''; },
+      set(v) { this.setAttribute(name, v); },
+      configurable: true,
+    });
+  }
+  for (const [prop, attr] of [['async', 'async'], ['defer', 'defer'], ['disabled', 'disabled'], ['checked', 'checked'],
+    ['required', 'required'], ['readOnly', 'readonly'], ['multiple', 'multiple'], ['noModule', 'nomodule']]) {
+    Object.defineProperty(Element.prototype, prop, {
+      get() { return this.hasAttribute(attr); },
+      set(v) { this.toggleAttribute(attr, !!v); },
+      configurable: true,
+    });
+  }
+  Object.defineProperty(Element.prototype, 'crossOrigin', {
+    get() { return this.getAttribute('crossorigin'); },
+    set(v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); },
+    configurable: true,
+  });
+
 
   class DocumentFragment extends Node {
     constructor() { super(ID, -1); this._nodes = []; }
@@ -315,6 +340,7 @@
       t.textContent = v;
     }
     get readyState() { return readyState; }
+    get currentScript() { return currentScript; }
     get URL() { return location.href; }
     get defaultView() { return global; }
     getElementById(id) { return wrap(tg.byId(String(id))); }
@@ -374,6 +400,7 @@
   // ---- globals ------------------------------------------------------------------------------
   const document = wrap(tg.documentId());
   let readyState = 'loading';
+  let currentScript = null; // set by the host around each document script
   const fmt = (args) => args.map((a) => {
     if (typeof a === 'string') return a;
     if (a instanceof Error) return a.stack || String(a);
@@ -426,11 +453,102 @@
     toJSON() { return this.href; }
   }
 
+  // ---- viewport + media queries ----
+  // A phone: touch only (no hover, coarse pointer), standalone browser display mode.
+  const vp = () => tg.viewport(); // [cssWidth, cssHeight, devicePixelRatio, dark]
+  function cssLength(v) {
+    const m = /^(-?[\d.]+)(px|em|rem)?$/.exec(v.trim());
+    if (!m) return NaN;
+    return parseFloat(m[1]) * (m[2] === 'em' || m[2] === 'rem' ? 16 : 1);
+  }
+  function resolution(v) {
+    const m = /^([\d.]+)(dppx|x|dpi|dpcm)?$/.exec(v.trim());
+    if (!m) return NaN;
+    const n = parseFloat(m[1]);
+    return m[2] === 'dpi' ? n / 96 : m[2] === 'dpcm' ? n * 2.54 / 96 : n;
+  }
+  function mediaFeature(feature) {
+    const [w, h, dpr, dark] = vp();
+    const m = /^\(\s*([a-z-]+)\s*(?::\s*([^)]+?))?\s*\)$/i.exec(feature.trim());
+    if (!m) return false;
+    let name = m[1].toLowerCase();
+    const value = m[2] === undefined ? null : m[2].trim().toLowerCase();
+    name = name.replace(/^-webkit-/, '');
+    const range = (actual, parse) => {
+      if (value === null) return actual > 0;
+      const want = parse(value);
+      if (Number.isNaN(want)) return false;
+      if (name.startsWith('min-')) return actual >= want;
+      if (name.startsWith('max-')) return actual <= want;
+      return actual === want;
+    };
+    const base = name.replace(/^(min|max)-/, '');
+    switch (base) {
+      case 'width': case 'device-width': return range(w, cssLength);
+      case 'height': case 'device-height': return range(h, cssLength);
+      case 'aspect-ratio': case 'device-aspect-ratio': return range(w / h, (v) => { const [a, b] = v.split('/').map(Number); return a / (b || 1); });
+      case 'resolution': return range(dpr, resolution);
+      case 'device-pixel-ratio': return range(dpr, Number);
+      case 'orientation': return value === (h >= w ? 'portrait' : 'landscape');
+      case 'prefers-color-scheme': return value === (dark ? 'dark' : 'light');
+      case 'prefers-reduced-motion': case 'prefers-reduced-transparency': case 'prefers-contrast': return value === 'no-preference';
+      case 'forced-colors': case 'inverted-colors': return value === 'none';
+      case 'hover': case 'any-hover': return value === null ? false : value === 'none';
+      case 'pointer': case 'any-pointer': return value === null ? true : value === 'coarse';
+      case 'display-mode': return value === 'browser';
+      case 'color': return value === null ? true : range(8, Number);
+      case 'scripting': return value === null || value === 'enabled';
+      case 'update': return value === null || value === 'fast';
+      default: return false; // unknown features never match (per spec)
+    }
+  }
+  function mediaMatches(query) {
+    return String(query).split(',').some((q) => {
+      let s = q.trim().toLowerCase();
+      if (!s) return false;
+      let negate = false;
+      if (s.startsWith('not ')) { negate = true; s = s.slice(4); }
+      else if (s.startsWith('only ')) s = s.slice(5);
+      const parts = s.split(/\s+and\s+/);
+      let ok = true;
+      for (const part of parts) {
+        const p = part.trim();
+        if (p === 'all' || p === 'screen') continue;
+        if (p === 'print' || p === 'speech' || p === 'tv') { ok = false; continue; }
+        if (p.startsWith('(')) { if (!mediaFeature(p)) ok = false; continue; }
+        ok = false; // unknown media type
+      }
+      return negate ? !ok : ok;
+    });
+  }
+  class MediaQueryList extends EventTarget {
+    constructor(q) { super(); this.media = String(q); this.onchange = null; }
+    get matches() { return mediaMatches(this.media); }
+    addListener(fn) { this.addEventListener('change', fn); }
+    removeListener(fn) { this.removeEventListener('change', fn); }
+  }
+
   const CSS = { escape: (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c) };
   Object.setPrototypeOf(global, EventTarget.prototype);
   const defs = {
     window: global, self: global, document, console, location, CSS,
-    navigator: Object.freeze({ userAgent: 'Mozilla/5.0 (Linux; Android) TangentEngine/0.1', language: 'en-US', languages: ['en-US'], onLine: false }),
+    navigator: Object.freeze({
+      userAgent: 'Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)', // = the network broker's UA
+      appName: 'Netscape', appVersion: '5.0 (Linux; Android)', vendor: '', platform: 'Linux armv8l', product: 'Gecko',
+      language: 'en-US', languages: Object.freeze(['en-US']),
+      onLine: true, // pages are fetched through the broker, so we are online
+      cookieEnabled: false, // no cookie jar yet (SECURITY.md)
+      maxTouchPoints: 5, hardwareConcurrency: 4, doNotTrack: null, webdriver: false,
+    }),
+    matchMedia: (q) => new MediaQueryList(q), MediaQueryList,
+    get innerWidth() { return vp()[0]; }, get innerHeight() { return vp()[1]; },
+    get outerWidth() { return vp()[0]; }, get outerHeight() { return vp()[1]; },
+    get devicePixelRatio() { return vp()[2]; },
+    get screen() {
+      const [w, h] = vp();
+      return Object.freeze({ width: w, height: h, availWidth: w, availHeight: h, colorDepth: 24, pixelDepth: 24,
+        orientation: Object.freeze({ type: h >= w ? 'portrait-primary' : 'landscape-primary', angle: 0 }) });
+    },
     performance: Object.freeze({ now: () => tg.now() }),
     setTimeout: (fn, d, ...a) => addTimer(fn, d, a, false),
     setInterval: (fn, d, ...a) => addTimer(fn, d, a, true),
@@ -443,8 +561,11 @@
     Node, Element, HTMLElement: Element, Text, Comment, CharacterData, Document, HTMLDocument: Document,
     DocumentFragment, EventTarget, Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, DOMException, DOMTokenList,
   };
-  for (const [k, v] of Object.entries(defs)) {
-    Object.defineProperty(global, k, { value: v, writable: true, configurable: true, enumerable: false });
+  // Copy descriptors, not values: getters (innerWidth, devicePixelRatio, …) must stay live.
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(defs))) {
+    Object.defineProperty(global, k, d.get
+      ? { get: d.get, configurable: true, enumerable: false }
+      : { value: d.value, writable: true, configurable: true, enumerable: false });
   }
 
   // Host hooks: called only by the engine, never reachable from page script.
@@ -455,6 +576,10 @@
       const ev = new MouseEvent(type, { bubbles: true, cancelable: true });
       dispatch(target, ev);
       return ev.defaultPrevented;
+    },
+    setCurrentScript(id) {
+      currentScript = id < 0 ? null : wrap(id);
+      return false;
     },
     lifecycle(name) {
       if (name === 'DOMContentLoaded') {

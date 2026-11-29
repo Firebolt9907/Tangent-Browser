@@ -189,3 +189,46 @@ fn invalid_tree_mutations_throw_instead_of_crashing() {
     assert!(d.get_element_by_id("s").is_some());
     assert_eq!(d.get_node(d.get_element_by_id("d").unwrap()).unwrap().children.len(), 2);
 }
+
+/// webpack's automatic publicPath reads `document.currentScript.src` (cnn.com failed without it).
+#[test]
+fn current_script_is_the_running_script_element() {
+    let (_d, mut h) = page(r#"<html><body>
+        <script id="first">window.seen = [document.currentScript && document.currentScript.id];</script>
+        <script id="second">seen.push(document.currentScript.id);</script>
+        </body></html>"#);
+    h.run_document_scripts();
+    assert_eq!(eval(&mut h, "seen.join()"), "first,second");
+    assert_eq!(eval(&mut h, "String(document.currentScript)"), "null"); // outside a script
+}
+
+#[test]
+fn reflected_attributes() {
+    let (_d, mut h) = page(r#"<html><body><script id=s src="/js/app.js" async></script><img id=i></body></html>"#);
+    assert_eq!(eval(&mut h, "document.getElementById('s').src"), "https://example.test/js/app.js");
+    assert_eq!(eval(&mut h, "document.getElementById('s').async + ',' + document.getElementById('s').defer"), "true,false");
+    assert_eq!(eval(&mut h, "const i = document.getElementById('i'); i.alt = 'x'; i.getAttribute('alt') + '|' + i.src"), "x|");
+}
+
+#[test]
+fn viewport_and_match_media() {
+    let config = blitz_dom::DocumentConfig {
+        html_parser_provider: Some(Arc::new(HtmlProvider)),
+        viewport: Some(blitz_traits::shell::Viewport::new(1080, 2400, 2.7, blitz_traits::shell::ColorScheme::Light)),
+        ..Default::default()
+    };
+    let doc = Rc::new(RefCell::new(HtmlDocument::from_html("<html><body></body></html>", config)));
+    let mut h = ScriptHost::new(doc, "https://example.test/");
+    assert_eq!(eval(&mut h, "Math.round(innerWidth) + 'x' + Math.round(innerHeight) + '@' + devicePixelRatio.toFixed(1)"), "400x889@2.7");
+    let q = |h: &mut ScriptHost, m: &str| eval(h, &format!("matchMedia({m:?}).matches"));
+    assert_eq!(q(&mut h, "(max-width: 767px)"), "true");
+    assert_eq!(q(&mut h, "(min-width: 768px)"), "false");
+    assert_eq!(q(&mut h, "screen and (orientation: portrait)"), "true");
+    assert_eq!(q(&mut h, "(hover: hover)"), "false");
+    assert_eq!(q(&mut h, "(pointer: coarse)"), "true");
+    assert_eq!(q(&mut h, "print"), "false");
+    assert_eq!(q(&mut h, "not print"), "true");
+    assert_eq!(q(&mut h, "(min-resolution: 2dppx)"), "true");
+    assert_eq!(q(&mut h, "(prefers-color-scheme: dark)"), "false");
+    assert_eq!(q(&mut h, "(some-unknown-feature)"), "false");
+}

@@ -241,7 +241,7 @@ internal class TangentEnginePage(
     }
 
     private fun setLoading(url: String) {
-        navigationState = navigationState.copy(loading = true, progress = 2, progressDetail = "Connecting…")
+        navigationState = navigationState.copy(url = url, loading = true, progress = 2, progressDetail = "Connecting…")
         observers.forEach { it.onNavigationStateChanged(navigationState) }
     }
 

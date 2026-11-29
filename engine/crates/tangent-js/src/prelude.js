@@ -341,6 +341,26 @@
     }
     get readyState() { return readyState; }
     get currentScript() { return currentScript; }
+    // No cookie jar yet (SECURITY.md): reads are empty, writes are dropped. Present so the very
+    // common `document.cookie.match(...)` / `split(';')` does not throw.
+    get cookie() { return ''; }
+    set cookie(_v) {}
+    get referrer() { return ''; }
+    get visibilityState() { return 'visible'; }
+    get hidden() { return false; }
+    hasFocus() { return true; }
+    get characterSet() { return 'UTF-8'; }
+    get charset() { return 'UTF-8'; }
+    get contentType() { return 'text/html'; }
+    get compatMode() { return 'CSS1Compat'; }
+    get domain() { return location.hostname; }
+    get documentURI() { return location.href; }
+    get activeElement() { return this.body; }
+    get scrollingElement() { return this.documentElement; }
+    get scripts() { return this.querySelectorAll('script'); }
+    get images() { return this.querySelectorAll('img'); }
+    get links() { return this.querySelectorAll('a[href], area[href]'); }
+    get forms() { return this.querySelectorAll('form'); }
     get URL() { return location.href; }
     get defaultView() { return global; }
     getElementById(id) { return wrap(tg.byId(String(id))); }

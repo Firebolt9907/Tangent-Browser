@@ -232,3 +232,10 @@ fn viewport_and_match_media() {
     assert_eq!(q(&mut h, "(prefers-color-scheme: dark)"), "false");
     assert_eq!(q(&mut h, "(some-unknown-feature)"), "false");
 }
+
+#[test]
+fn document_cookie_is_empty_and_writes_are_dropped() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    assert_eq!(eval(&mut h, "document.cookie = 'a=1'; String(document.cookie.match(/a=1/))"), "null");
+    assert_eq!(eval(&mut h, "document.visibilityState + ',' + document.hidden + ',' + document.domain"), "visible,false,example.test");
+}

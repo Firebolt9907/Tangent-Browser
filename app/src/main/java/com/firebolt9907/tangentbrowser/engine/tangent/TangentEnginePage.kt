@@ -74,7 +74,7 @@ internal class TangentEnginePage(
                 renderer.postMain { deliver(requestId, null, "Blocked by policy") }
                 return
             }
-            fetcher.fetch(target) { result ->
+            fetcher.fetch(target, initiatorUrl = history.current?.url) { result ->
                 val pfd = result.getOrNull()?.let { r ->
                     try {
                         android.os.ParcelFileDescriptor.open(r.file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
@@ -83,6 +83,30 @@ internal class TangentEnginePage(
                     }
                 }
                 renderer.postMain { deliver(requestId, pfd, result.exceptionOrNull()?.message) }
+            }
+        }
+        override fun requestFetch(requestId: Long, record: String?) {
+            val req = record?.let { TangentScriptFetch.parse(it, requestId) }
+            renderer.postMain {
+                if (closed) return@postMain
+                if (req == null) {
+                    deliverFetch(requestId, null, null, "Malformed request")
+                    return@postMain
+                }
+                if (pendingResources.add(requestId)) resourcesRequested++
+                publishProgress()
+                val initiator = history.current?.url ?: "about:blank"
+                fetcher.fetchForScript(req, initiator) { result ->
+                    val r = result.getOrNull()
+                    val pfd = r?.body?.let { f ->
+                        try {
+                            android.os.ParcelFileDescriptor.open(f, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+                        } finally {
+                            f.delete() // the open fd keeps the bytes; nothing lingers on disk
+                        }
+                    }
+                    renderer.postMain { deliverFetch(requestId, r, pfd, result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }) }
+                }
             }
         }
         override fun onConsole(level: Int, text: String?) {
@@ -147,6 +171,22 @@ internal class TangentEnginePage(
     }
 
     fun trimMemory(level: Int) = renderer.call { it.trimMemory(level) }
+
+    private fun deliverFetch(requestId: Long, r: TangentScriptFetch.Response?, pfd: android.os.ParcelFileDescriptor?, error: String?) {
+        if (closed) { pfd?.close(); return }
+        if (pendingResources.remove(requestId)) {
+            if (r == null) resourcesFailed++
+            publishProgress()
+        }
+        val headers = r?.headers?.joinToString("\u001c") { (k, v) -> "$k\u001d$v" }
+        renderer.call { rr ->
+            try {
+                rr.deliverFetch(pageId, requestId, r?.status ?: 0, headers, pfd, r?.finalUrl, if (r == null) (error ?: "Network error") else null)
+            } finally {
+                pfd?.close()
+            }
+        }
+    }
 
     private fun deliver(requestId: Long, pfd: android.os.ParcelFileDescriptor?, error: String?) {
         if (closed) { pfd?.close(); return }

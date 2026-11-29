@@ -28,6 +28,8 @@ interface ITangentRenderer {
     oneway void loadDocument(int pageId, in ParcelFileDescriptor html, String baseUrl, boolean hostFetched);
     /** Answer requestResource: a read-only fd with the body, or null data plus an error. */
     oneway void deliverResource(int pageId, long requestId, in ParcelFileDescriptor data, String error);
+    /** Answer to ITangentPageClient.requestFetch. `error` non-null: network/security failure. */
+    oneway void deliverFetch(int pageId, long requestId, int status, String headers, in ParcelFileDescriptor body, String finalUrl, String error);
     /**
      * The page's frame: width*height*4 bytes of shared memory the renderer draws RGBA into. An
      * isolated process may not use Surface/gralloc buffers (SELinux), so the browser process

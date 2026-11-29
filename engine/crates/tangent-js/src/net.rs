@@ -15,12 +15,47 @@ use blitz_dom::NodeId;
 use blitz_traits::net::Url;
 
 /// A network request made by page script, performed by the embedder.
+///
+/// The embedder must enforce the fetch security rules before any response reaches script:
+/// `mode == "cors"` cross-origin requests need a CORS-approved response (and a preflight when the
+/// request is not "simple"); requests never carry cookies or credentials (no cookie jar yet).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetRequest {
     pub id: u32,
     /// HTTP method in upper case (`GET`, `POST`, ...).
     pub method: String,
     pub url: String,
+    /// Request headers set by script (forbidden headers already removed).
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// `cors` (fetch/XHR, module scripts) or `no-cors` (classic `<script src>`).
+    pub mode: &'static str,
+    /// `fetch` (fetch/XHR), `script` (classic script element) or `module`.
+    pub destination: &'static str,
+}
+
+/// A response to a [`NetRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NetResponse {
+    pub status: u16,
+    /// Response headers (names lower case) the embedder lets script see.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// Final URL after redirects.
+    pub url: String,
+}
+
+/// Header names script may not set (Fetch standard "forbidden request-header" names): the
+/// broker controls these, and cookies/credentials are never sent.
+pub fn is_forbidden_request_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "accept-charset" | "accept-encoding" | "access-control-request-headers" | "access-control-request-method"
+            | "connection" | "content-length" | "cookie" | "cookie2" | "date" | "dnt" | "expect" | "host"
+            | "keep-alive" | "origin" | "referer" | "set-cookie" | "te" | "trailer" | "transfer-encoding"
+            | "upgrade" | "via" | "authorization" | "proxy-authorization"
+    ) || n.starts_with("proxy-") || n.starts_with("sec-")
 }
 
 pub(crate) enum NetKind {
@@ -41,9 +76,19 @@ pub(crate) struct Net {
 
 impl Net {
     pub fn request(&mut self, method: &str, url: &str, kind: NetKind) -> u32 {
+        self.request_full(method, url, Vec::new(), Vec::new(), kind)
+    }
+
+    pub fn request_full(&mut self, method: &str, url: &str, headers: Vec<(String, String)>, body: Vec<u8>, kind: NetKind) -> u32 {
         self.next_id += 1;
         let id = self.next_id;
-        self.queue.push(NetRequest { id, method: method.to_ascii_uppercase(), url: url.to_owned() });
+        let (mode, destination) = match &kind {
+            NetKind::Fetch => ("cors", "fetch"),
+            NetKind::ClassicScript(..) => ("no-cors", "script"),
+            NetKind::Module(_) => ("cors", "module"),
+        };
+        let headers = headers.into_iter().filter(|(k, _)| !is_forbidden_request_header(k)).collect();
+        self.queue.push(NetRequest { id, method: method.to_ascii_uppercase(), url: url.to_owned(), headers, body, mode, destination });
         self.kinds.insert(id, kind);
         id
     }

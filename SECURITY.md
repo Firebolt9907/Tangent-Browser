@@ -56,8 +56,18 @@ What keeps it safe *now* is scope, not sandboxing:
   browser decides (http/https only, no URL credentials, every redirect re-checked, size-capped) and
   passes back a read-only fd. **No cookies, no auth headers, no storage** — requests carry no user
   credentials, so there is no CSRF or credential-exfiltration surface yet. Known gap: a compromised
-  renderer can make the broker fetch arbitrary public *or private-network* http(s) URLs (no Private
-  Network Access checks yet), though it cannot attach credentials.
+  renderer can make the broker fetch arbitrary public http(s) URLs, though it cannot attach credentials.
+- **Script networking (fetch/XHR, inserted scripts, ES modules)** goes through the same broker with
+  the web's fetch security rules applied in the browser process, *before* any response bytes reach
+  the renderer (`TangentScriptFetch`): **Private Network Access** — a page served from a public
+  address cannot reach loopback / RFC 1918 / link-local / CGNAT / ULA addresses (checked on every
+  redirect hop; subresources of public pages too); **CORS** for `cors`-mode requests (fetch/XHR,
+  module scripts): non-simple cross-origin requests are preflighted, responses need a matching
+  `Access-Control-Allow-Origin`, and only CORS-exposed headers are passed on; forbidden request
+  headers (Cookie, Origin, Referer, Authorization, Sec-*, Proxy-*, …) are stripped in both
+  processes; `Set-Cookie` is never forwarded. Classic `<script src>` is `no-cors` (executable,
+  like browsers). Known gap: DNS is resolved for the check and again by the connection (a DNS-
+  rebinding race), and redirects to private addresses are only caught at the next hop's check.
 - **Sandboxed renderer process.** The engine (parsing, V8, layout, paint) runs only in
   `TangentRendererService`, an `android:isolatedProcess` (`:tangent_renderer`): its own UID with no
   permissions, no network, no access to app data or other apps, and no binder services beyond what

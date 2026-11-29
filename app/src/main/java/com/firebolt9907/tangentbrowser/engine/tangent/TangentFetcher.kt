@@ -24,8 +24,17 @@ internal class TangentFetcher(context: Context) {
     class Response(val file: File, val finalUrl: String, val contentType: String?, val charset: Charset)
 
     /** [onProgress] (fetch thread, throttled) gets bytes received and the declared length or -1. */
-    fun fetch(url: String, onProgress: ((Long, Long) -> Unit)? = null, onDone: (Result<Response>) -> Unit) {
-        pool.execute { onDone(runCatching { fetchBlocking(url, onProgress) }) }
+    /**
+     * [initiatorUrl]: the document requesting a subresource, or null for a top-level navigation
+     * (the user's choice). A public document's subresources may not reach private addresses.
+     */
+    fun fetch(url: String, initiatorUrl: String? = null, onProgress: ((Long, Long) -> Unit)? = null, onDone: (Result<Response>) -> Unit) {
+        pool.execute { onDone(runCatching { fetchBlocking(url, initiatorUrl, onProgress) }) }
+    }
+
+    /** Perform a script request (fetch/XHR/module/inserted script) with its security policy. */
+    fun fetchForScript(req: TangentScriptFetch.Request, initiatorUrl: String, onDone: (Result<TangentScriptFetch.Response>) -> Unit) {
+        pool.execute { onDone(runCatching { TangentScriptFetch.perform(req, initiatorUrl, dir) }) }
     }
 
     /**
@@ -55,13 +64,15 @@ internal class TangentFetcher(context: Context) {
             code == 202 && conn.contentLengthLong in 0..16_384 || // AWS WAF / Akamai interstitials
             conn.getHeaderField("cf-mitigated").equals("challenge", ignoreCase = true)
 
-    private fun fetchBlocking(start: String, onProgress: ((Long, Long) -> Unit)?): Response {
+    private fun fetchBlocking(start: String, initiatorUrl: String?, onProgress: ((Long, Long) -> Unit)?): Response {
+        val guardPrivate = initiatorUrl != null && !TangentScriptFetch.hostIsPrivate(initiatorUrl)
         var url = start
         var retriedWithChrome = false
         var hops = 0
         while (hops < MAX_REDIRECTS) {
             hops++
             check(TangentUrlPolicy.isFetchable(url)) { "Blocked URL: $url" }
+            if (guardPrivate && TangentScriptFetch.hostIsPrivate(url)) throw IOException("Blocked: a public page may not reach a private network address")
             val host = runCatching { URL(url).host.lowercase() }.getOrDefault("")
             val chrome = host in chromeUaHosts
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -94,7 +105,16 @@ internal class TangentFetcher(context: Context) {
                 if (len > MAX_BYTES) throw IOException("Response too large ($len bytes)")
                 val out = File.createTempFile("res", ".bin", dir)
                 try {
-                    conn.inputStream.use { input ->
+                    // The platform stack decodes gzip it negotiated itself (and drops the header). Some
+                    // CDNs send pre-compressed bodies unasked; if an encoding survives, decode it here
+                    // so the renderer never receives compressed bytes as "text".
+                    val raw = conn.inputStream
+                    val decoded = when (conn.contentEncoding?.lowercase()?.trim()) {
+                        "gzip", "x-gzip" -> java.util.zip.GZIPInputStream(raw)
+                        "deflate" -> java.util.zip.InflaterInputStream(raw)
+                        else -> raw
+                    }
+                    decoded.use { input ->
                         out.outputStream().use { o ->
                             val buf = ByteArray(64 * 1024)
                             var total = 0L

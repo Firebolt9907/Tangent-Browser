@@ -78,6 +78,89 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     new_jstring(&mut env, Some(lines))
 }
 
+/// Script requests (fetch/XHR, inserted scripts, modules), one record per request:
+/// `id US method US url US mode US destination US headers US base64(body)` with records separated
+/// by RS (0x1E), fields by US (0x1F), and headers as `name GS value` pairs separated by FS (0x1C).
+/// The browser-process broker parses this and applies CORS / private-network policy.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeTakeScriptRequests(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let reqs = unsafe { page(handle) }.take_script_requests();
+    if reqs.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let records: Vec<String> = reqs
+        .iter()
+        .map(|r| {
+            let headers: Vec<String> = r.headers.iter().map(|(k, v)| format!("{}\u{1d}{}", clean(k), clean(v))).collect();
+            [r.id.to_string(), r.method.clone(), clean(&r.url), r.mode.to_owned(), r.destination.to_owned(), headers.join("\u{1c}"), base64(&r.body)]
+                .join("\u{1f}")
+        })
+        .collect();
+    new_jstring(&mut env, Some(records.join("\u{1e}")))
+}
+
+/// Strip the separator control characters from a field (they cannot occur in valid URLs/headers).
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '\u{1c}'..='\u{1f}')).collect()
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+/// Answer a script request. `status` 0 with `error` set is a network/security failure (script
+/// sees a network error). `headers` uses the encoding above; `fd` (ownership passes to us) is
+/// the body, or -1 for none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeDeliverScriptResponse(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    id: jlong,
+    status: jint,
+    headers: JString,
+    fd: jint,
+    final_url: JString,
+    error: JString,
+) {
+    let result = match opt_string(&mut env, &error) {
+        Some(e) if !e.is_empty() => {
+            if fd >= 0 {
+                let _ = read_owned_fd(fd); // close it
+            }
+            Err(e)
+        }
+        _ => {
+            let body = if fd >= 0 { read_owned_fd(fd) } else { Ok(Vec::new()) };
+            body.map(|body| tangent_engine::NetResponse {
+                status: status.clamp(0, 999) as u16,
+                headers: opt_string(&mut env, &headers)
+                    .unwrap_or_default()
+                    .split('\u{1c}')
+                    .filter_map(|p| p.split_once('\u{1d}'))
+                    .map(|(k, v)| (k.to_ascii_lowercase(), v.to_owned()))
+                    .collect(),
+                body,
+                url: opt_string(&mut env, &final_url).unwrap_or_default(),
+            })
+        }
+    };
+    unsafe { page(handle) }.deliver_script_response(id as u32, result);
+}
+
 /// Deliver a brokered resource. `fd` is a readable file descriptor whose ownership passes to us
 /// (closed after reading), or -1 together with `error`.
 #[unsafe(no_mangle)]

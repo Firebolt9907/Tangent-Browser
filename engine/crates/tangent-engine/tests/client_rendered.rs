@@ -165,3 +165,19 @@ fn platform_basics_frameworks_use() {
     assert_eq!(js(&mut p, "document.createElementNS('http://www.w3.org/2000/svg', 'svg').namespaceURI"), "http://www.w3.org/2000/svg");
     assert_eq!(js(&mut p, "structuredClone({a: [1, new Map([[1, 2]])]}).a[1].get(1)"), "2");
 }
+
+/// CSS-in-JS libraries add rules with `style.sheet.insertRule` (no text); they must apply.
+#[test]
+fn insert_rule_styles_are_applied() {
+    let mut p = load(
+        r#"<html><head><style id=s></style></head><body style="margin:0"><div class="x" style="height:20px"></div><script>
+          const sheet = document.getElementById('s').sheet;
+          sheet.insertRule('.x { background: rgb(0, 0, 255) }', sheet.cssRules.length);
+          window.count = sheet.cssRules.length + ':' + document.styleSheets.length;
+        </script></body></html>"#,
+        &[],
+    );
+    assert_eq!(js(&mut p, "window.count"), "1:1");
+    let buf = p.render_to_vec();
+    assert_eq!(&buf[(5 * 200 + 5) * 4..(5 * 200 + 5) * 4 + 3], &[0, 0, 255]);
+}

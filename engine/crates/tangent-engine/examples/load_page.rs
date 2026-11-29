@@ -31,10 +31,29 @@ fn main() {
     let mut pending = reqs;
     let mut total = 0;
     while t.elapsed().as_millis() < settle && total < 600 {
-        for (id, url) in std::mem::take(&mut pending) {
-            total += 1;
-            let r = if net { fetch(&url) } else { Err("offline".into()) };
+        // Fetch in parallel, like the browser's broker (a thread pool), then deliver in order.
+        let batch = std::mem::take(&mut pending);
+        total += batch.len();
+        let results: Vec<(u64, Result<Vec<u8>, String>)> = std::thread::scope(|sc| {
+            let handles: Vec<_> = batch
+                .into_iter()
+                .map(|(id, url)| sc.spawn(move || (id, if net { fetch(&url) } else { Err("offline".into()) })))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (id, r) in results {
             p.deliver_resource(id, r);
+        }
+        // Script requests (fetch/XHR/modules/inserted scripts) with method, headers and body.
+        // NOTE: this harness does not enforce CORS; the Android broker does (SECURITY.md).
+        let scripts = p.take_script_requests();
+        total += scripts.len();
+        let answers: Vec<_> = std::thread::scope(|sc| {
+            let hs: Vec<_> = scripts.into_iter().map(|r| sc.spawn(move || (r.id, if net { fetch_full(&r) } else { Err("offline".into()) }))).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (id, r) in answers {
+            p.deliver_script_response(id, r);
         }
         match p.next_timer_ms() {
             Some(ms) if ms <= 100.0 => { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); p.run_timers(); }
@@ -42,7 +61,17 @@ fn main() {
         }
         p.render(&mut buf, (w * 4) as usize); // style resolution discovers more resources
         pending = p.take_resource_requests();
-        if pending.is_empty() && p.next_timer_ms().is_none_or(|ms| ms > 100.0) { break; }
+        if pending.is_empty() && p.next_timer_ms().is_none_or(|ms| ms > 100.0) {
+            let more = p.take_script_requests();
+            if more.is_empty() { break; }
+            // put them back through the loop: answer now
+            for r in more {
+                let id = r.id;
+                let res = if net { fetch_full(&r) } else { Err("offline".into()) };
+                p.deliver_script_response(id, res);
+            }
+            pending = p.take_resource_requests();
+        }
     }
     eprintln!("resources: {total} in {} ms (net={net})", t.elapsed().as_millis());
     for (l, m) in p.take_console().into_iter().take(30) { eprintln!("console {l}: {}", m.chars().take(220).collect::<String>()); }
@@ -73,8 +102,39 @@ fn main() {
 
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
     let out = std::process::Command::new("curl")
-        .args(["-sSfL", "--max-time", "20", "-A", "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)", url])
+        .args(["-sSfL", "--compressed", "--max-time", "20", "-A", "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)", url])
         .output()
         .map_err(|e| e.to_string())?;
     if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+}
+
+fn fetch_full(r: &tangent_engine::NetRequest) -> Result<tangent_engine::NetResponse, String> {
+    let dir = std::env::temp_dir();
+    let tag = format!("{}-{}", std::process::id(), r.id);
+    let (hdr, body_in) = (dir.join(format!("tg-h-{tag}")), dir.join(format!("tg-b-{tag}")));
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-sS", "-L", "--compressed", "--max-time", "20", "-X", &r.method, "-D"]).arg(&hdr)
+        .args(["-A", "Mozilla/5.0 (Linux; Android) TangentEngine/0.1 (experimental)"]);
+    for (k, v) in &r.headers {
+        cmd.arg("-H").arg(format!("{k}: {v}"));
+    }
+    if !r.body.is_empty() {
+        fs::write(&body_in, &r.body).map_err(|e| e.to_string())?;
+        cmd.arg("--data-binary").arg(format!("@{}", body_in.display()));
+    }
+    cmd.args(["-o", "-"]);
+    let out = cmd.arg(&r.url).output().map_err(|e| e.to_string())?;
+    let _ = fs::remove_file(&body_in);
+    let head = fs::read_to_string(&hdr).unwrap_or_default();
+    let _ = fs::remove_file(&hdr);
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+    // Last header block (after redirects).
+    let block = head.split("\r\n\r\n").filter(|b| b.starts_with("HTTP/")).last().unwrap_or("");
+    let mut lines = block.lines();
+    let status = lines.next().and_then(|l| l.split_whitespace().nth(1)).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let headers = lines.filter_map(|l| l.split_once(':')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .filter(|(k, _)| k != "set-cookie" && k != "content-encoding" && k != "content-length").collect();
+    Ok(tangent_engine::NetResponse { status, headers, body: out.stdout, url: r.url.clone() })
 }

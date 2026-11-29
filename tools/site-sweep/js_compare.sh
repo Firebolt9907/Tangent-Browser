@@ -16,7 +16,7 @@ grep -v '^#' "$SITES" | while read -r url; do
     (cd /tmp && timeout 90 node "$HERE/chrome_ref.js" "$url") > "$OUT/$name.chrome" 2>&1
   fi
   c=$(grep -oE '^[0-9]+' "$OUT/$name.chrome" || echo 0)
-  meta=$(curl -sS -L --max-redirs 10 --max-time 30 -A "$UA" -o "$OUT/$name.html" -w "%{http_code} %{url_effective}" "$url" 2>/dev/null) || meta="000 $url"
+  meta=$(curl -sS -L --compressed --max-redirs 10 --max-time 30 -A "$UA" -o "$OUT/$name.html" -w "%{http_code} %{url_effective}" "$url" 2>/dev/null) || meta="000 $url"
   final=${meta#* }
   TANGENT_NET=1 TANGENT_SETTLE_MS=${SETTLE:-6000} timeout 180 "$BIN" "$OUT/$name.html" "$final" > /dev/null 2> "$OUT/$name.log"; rc=$?
   t=$(grep -oP '^content: \K[0-9]+' "$OUT/$name.log" || echo 0)

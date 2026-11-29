@@ -68,19 +68,53 @@
     }),
     input: htmlClass('HTMLInputElement', HTMLElement, {
       ...Object.getOwnPropertyDescriptors(formValue),
-      get checked() { return this.hasAttribute('checked'); }, set checked(v) { this.toggleAttribute('checked', !!v); },
+      // Live value/checked (dirty state) separate from the default (the attribute), as in browsers.
+      get value() { return this._value ?? this.getAttribute('value') ?? ''; }, set value(v) { this._value = v == null ? '' : String(v); },
+      get defaultValue() { return this.getAttribute('value') ?? ''; }, set defaultValue(v) { this.setAttribute('value', v); },
+      get checked() { return this._checked ?? this.hasAttribute('checked'); }, set checked(v) { this._checked = !!v; },
+      get defaultChecked() { return this.hasAttribute('checked'); }, set defaultChecked(v) { this.toggleAttribute('checked', !!v); },
+      get type() { return (this.getAttribute('type') || 'text').toLowerCase(); }, set type(v) { this.setAttribute('type', v); },
+      get files() { return null; },
     }),
     label: htmlClass('HTMLLabelElement'), li: htmlClass('HTMLLIElement'), link: htmlClass('HTMLLinkElement'),
     meta: htmlClass('HTMLMetaElement', HTMLElement, { get content() { return this.getAttribute('content') ?? ''; } }),
     nav: HTMLElement, object: htmlClass('HTMLObjectElement'), ol: htmlClass('HTMLOListElement'),
-    option: htmlClass('HTMLOptionElement', HTMLElement, formValue), p: htmlClass('HTMLParagraphElement'),
+    option: htmlClass('HTMLOptionElement', HTMLElement, {
+      get value() { return this.getAttribute('value') ?? this.text; }, set value(v) { this.setAttribute('value', v); },
+      get text() { return this.textContent.replace(/\s+/g, ' ').trim(); }, set text(v) { this.textContent = v; },
+      get label() { return this.getAttribute('label') ?? this.text; },
+      get selected() { return this._selected ?? this.hasAttribute('selected'); }, set selected(v) { this._selected = !!v; },
+      get defaultSelected() { return this.hasAttribute('selected'); }, set defaultSelected(v) { this.toggleAttribute('selected', !!v); },
+      get disabled() { return this.hasAttribute('disabled'); }, set disabled(v) { this.toggleAttribute('disabled', !!v); },
+      get index() { const s = this.closest('select'); return s ? s.options.indexOf(this) : 0; },
+      get form() { return this.closest('form'); },
+    }),
+    p: htmlClass('HTMLParagraphElement'),
     picture: htmlClass('HTMLPictureElement'), pre: htmlClass('HTMLPreElement'), script: htmlClass('HTMLScriptElement', HTMLElement, {
       get text() { return this.textContent; }, set text(v) { this.textContent = v; },
     }),
-    select: htmlClass('HTMLSelectElement', HTMLElement, formValue), slot: htmlClass('HTMLSlotElement', HTMLElement, { assignedNodes() { return []; }, assignedElements() { return []; } }),
-    source: htmlClass('HTMLSourceElement'), span: htmlClass('HTMLSpanElement'), style: htmlClass('HTMLStyleElement', HTMLElement, { get sheet() { return null; } }),
+    select: htmlClass('HTMLSelectElement', HTMLElement, {
+      get options() { return this.querySelectorAll('option'); },
+      get length() { return this.options.length; },
+      get selectedOptions() { return this.options.filter((o) => o.selected); },
+      get selectedIndex() { const o = this.options; const i = o.findIndex((x) => x.selected); return i >= 0 ? i : (this.multiple || !o.length ? -1 : 0); },
+      set selectedIndex(i) { this.options.forEach((o, j) => { o.selected = j === Number(i); }); },
+      get value() { const o = this.options[this.selectedIndex]; return o ? o.value : ''; },
+      set value(v) { let hit = false; for (const o of this.options) { o.selected = !hit && o.value === String(v); hit ||= o.selected; } },
+      get type() { return this.multiple ? 'select-multiple' : 'select-one'; },
+      add(opt, before) { this.insertBefore(opt, typeof before === 'number' ? this.options[before] ?? null : before ?? null); },
+      remove(i) { if (i === undefined) Element.prototype.remove.call(this); else this.options[i]?.remove(); },
+      item(i) { return this.options[i] ?? null; },
+      get form() { return this.closest('form'); }, checkValidity() { return true; }, reportValidity() { return true; }, setCustomValidity() {},
+    }),
+    slot: htmlClass('HTMLSlotElement', HTMLElement, { assignedNodes() { return []; }, assignedElements() { return []; } }),
+    source: htmlClass('HTMLSourceElement'), span: htmlClass('HTMLSpanElement'), style: htmlClass('HTMLStyleElement', HTMLElement, { get sheet() { return sheetFor(this); } }),
     table: htmlClass('HTMLTableElement'), tbody: htmlClass('HTMLTableSectionElement'), td: htmlClass('HTMLTableCellElement'),
-    template: HTMLTemplateElement, textarea: htmlClass('HTMLTextAreaElement', HTMLElement, formValue),
+    template: HTMLTemplateElement, textarea: htmlClass('HTMLTextAreaElement', HTMLElement, {
+      ...Object.getOwnPropertyDescriptors(formValue),
+      get value() { return this._value ?? this.textContent; }, set value(v) { this._value = v == null ? '' : String(v); },
+      get defaultValue() { return this.textContent; }, set defaultValue(v) { this.textContent = v; },
+    }),
     title: htmlClass('HTMLTitleElement'), tr: htmlClass('HTMLTableRowElement'), ul: htmlClass('HTMLUListElement'),
     video: htmlClass('HTMLVideoElement', HTMLMediaElement), unknown: htmlClass('HTMLUnknownElement'),
   };
@@ -499,7 +533,38 @@
 
   // ---- fetch / XMLHttpRequest (performed by the host's network broker) -----------------------
   const netPending = new Map();
-  function netRequest(method, url, cb) { const id = tg.netRequest(method, url); netPending.set(id, cb); return id; }
+  // Request bodies: [bytes, default content-type] per the Fetch "extract a body" rules.
+  function extractBody(body) {
+    if (body == null) return [null, null];
+    if (typeof body === 'string') return [utf8Encode(body), 'text/plain;charset=UTF-8'];
+    if (body instanceof URLSearchParams) return [utf8Encode(body.toString()), 'application/x-www-form-urlencoded;charset=UTF-8'];
+    if (body instanceof Blob) return [body._bytes, body.type || null];
+    if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return [toBytes(body), null];
+    if (body instanceof FormData) {
+      const boundary = '----TangentFormBoundary' + crypto.randomUUID().replace(/-/g, '');
+      const parts = [];
+      for (const [k, v] of body._e) {
+        const name = k.replace(/"/g, '%22');
+        if (v instanceof Blob) {
+          parts.push(utf8Encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"; filename="${(v.name || 'blob').replace(/"/g, '%22')}"\r\nContent-Type: ${v.type || 'application/octet-stream'}\r\n\r\n`), v._bytes, utf8Encode('\r\n'));
+        } else {
+          parts.push(utf8Encode(`--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${v}\r\n`));
+        }
+      }
+      parts.push(utf8Encode(`--${boundary}--\r\n`));
+      return [new Blob(parts)._bytes, 'multipart/form-data; boundary=' + boundary];
+    }
+    return [utf8Encode(String(body)), 'text/plain;charset=UTF-8'];
+  }
+  function netRequest(method, url, cb, headers = null, body = null) {
+    const flat = [];
+    if (headers) headers.forEach((v, k) => flat.push(k, v));
+    const ab = body == null ? null : body.slice().buffer;
+    const id = tg.netRequest(method, url, flat, ab);
+    netPending.set(id, cb);
+    return id;
+  }
+  const headersFromFlat = (flat) => { const h = new Headers(); for (let i = 0; i + 1 < flat.length; i += 2) h.append(flat[i], flat[i + 1]); return h; };
   const STATUS_TEXT = { 200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified',
     400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable' };
   // The broker does not pass response headers through yet; derive Content-Type from the body and
@@ -601,13 +666,19 @@
         if (b) resolve(new Response(b._bytes, { headers: { 'content-type': b.type } })); else reject(new TypeError('Failed to fetch'));
         return;
       }
-      const id = netRequest(req.method, url, (ok, status, buf, err) => {
+      const [body, defaultType] = extractBody(init.body ?? (input instanceof Request ? input._bytes : null));
+      if (defaultType && !req.headers.has('content-type')) req.headers.set('content-type', defaultType);
+      if (body && (req.method === 'GET' || req.method === 'HEAD')) { reject(new TypeError("Failed to execute 'fetch': Request with GET/HEAD method cannot have body.")); return; }
+      const id = netRequest(req.method, url, (ok, status, buf, err, rh, finalUrl) => {
         if (!ok) { reject(new TypeError('Failed to fetch' + (err ? ': ' + err : ''))); return; }
         const bytes = req.method === 'HEAD' || buf === null ? new Uint8Array(0) : new Uint8Array(buf);
-        const res = new Response(bytes, { status, headers: { 'content-type': sniffType(url, bytes) } });
-        res._url = url;
+        const headers = headersFromFlat(rh || []);
+        if (!headers.has('content-type') && bytes.length) headers.set('content-type', sniffType(url, bytes));
+        const res = new Response(bytes, { status, headers });
+        res._url = finalUrl || url;
+        res.redirected = !!finalUrl && finalUrl !== url;
         resolve(res);
-      });
+      }, req.headers, body);
       if (signal) signal.addEventListener('abort', () => { if (netPending.delete(id)) reject(abortError(signal)); });
     });
   }
@@ -631,19 +702,23 @@
       this._set(1);
     }
     setRequestHeader(k, v) { this._headers.append(k, v); }
-    getResponseHeader(k) { return String(k).toLowerCase() === 'content-type' ? this._ctype : null; }
-    getAllResponseHeaders() { return this._ctype ? `content-type: ${this._ctype}\r\n` : ''; }
+    getResponseHeader(k) { return this._rh ? this._rh.get(k) : null; }
+    getAllResponseHeaders() { if (!this._rh) return ''; let s = ''; this._rh.forEach((v, k) => { s += `${k}: ${v}\r\n`; }); return s; }
     overrideMimeType(t) { this._override = String(t); }
-    send(_body = null) {
+    send(sendBody = null) {
       if (this.readyState !== 1) throw new DOMException("Failed to execute 'send': the object's state must be OPENED.", 'InvalidStateError');
       if (!this._async) throw new DOMException('Synchronous XMLHttpRequest is not supported by the Tangent engine', 'InvalidAccessError');
       this._fire('loadstart');
-      this._id = netRequest(this._method, this._url, (ok, status, buf, err) => {
+      const [body, defaultType] = this._method === 'GET' || this._method === 'HEAD' ? [null, null] : extractBody(sendBody);
+      if (defaultType && !this._headers.has('content-type')) this._headers.set('content-type', defaultType);
+      this._id = netRequest(this._method, this._url, (ok, status, buf, err, rh, finalUrl) => {
         this._id = null;
         if (!ok) { this.status = 0; this._set(4); this._fire('error'); this._fire('loadend'); return; }
         const bytes = buf === null ? new Uint8Array(0) : new Uint8Array(buf);
-        this.status = status; this.statusText = STATUS_TEXT[status] ?? ''; this.responseURL = this._url;
-        this._ctype = this._override || sniffType(this._url, bytes);
+        this._rh = headersFromFlat(rh || []);
+        if (!this._rh.has('content-type') && bytes.length) this._rh.set('content-type', sniffType(this._url, bytes));
+        this.status = status; this.statusText = STATUS_TEXT[status] ?? ''; this.responseURL = finalUrl || this._url;
+        this._ctype = this._override || this._rh.get('content-type');
         this._set(2); this._set(3);
         const text = utf8Decode(bytes);
         switch (this.responseType) {
@@ -655,7 +730,7 @@
         }
         this._set(4);
         this._fire('load'); this._fire('loadend');
-      });
+      }, this._headers, body);
       if (this.timeout > 0) addTimer(() => { if (this._id !== null) { netPending.delete(this._id); this._id = null; this._set(4); this._fire('timeout'); this._fire('loadend'); } }, this.timeout, [], false);
     }
     abort() {
@@ -865,6 +940,49 @@
   // ---- constructable stylesheets (Lit, many web components) --------------------------------
   // Adopted sheets are applied as document <style> elements: there are no shadow trees to scope
   // them to, so `:host` rules do not match (component styles are partly lost, content still renders).
+  // <style>.sheet: a CSSOM view whose rules are mirrored into the element's text, so rules added
+  // with insertRule (emotion, styled-components, JSS in production mode) are really applied.
+  class CSSRule { constructor(text, sheet) { this.cssText = text; this.parentStyleSheet = sheet; const i = text.indexOf('{'); this.selectorText = i > 0 ? text.slice(0, i).trim() : ''; this.type = text.trim().startsWith('@media') ? 4 : 1; } }
+  const elementSheets = new WeakMap();
+  function splitRules(css) {
+    const out = []; let depth = 0, start = 0, quote = null;
+    for (let i = 0; i < css.length; i++) {
+      const c = css[i];
+      if (quote) { if (c === quote && css[i - 1] !== '\\') quote = null; continue; }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '{') depth++;
+      else if (c === '}') { depth--; if (depth === 0) { out.push(css.slice(start, i + 1).trim()); start = i + 1; } }
+      else if (c === ';' && depth === 0) { const r = css.slice(start, i + 1).trim(); if (r.startsWith('@')) out.push(r); start = i + 1; }
+    }
+    return out.filter(Boolean);
+  }
+  function sheetFor(el) {
+    let sheet = elementSheets.get(el);
+    if (!sheet) {
+      sheet = {
+        ownerNode: el, disabled: false, type: 'text/css', href: null, media: { mediaText: el.getAttribute('media') || '' },
+        _rules: null,
+        get cssRules() { if (this._rules === null) this._rules = splitRules(el.textContent).map((t) => new CSSRule(t, this)); return this._rules; },
+        get rules() { return this.cssRules; },
+        insertRule(rule, index = 0) {
+          const rules = this.cssRules;
+          if (index < 0 || index > rules.length) throw new DOMException('The index provided is outside the bounds of the rule list.', 'IndexSizeError');
+          rules.splice(index, 0, new CSSRule(String(rule), this));
+          this._sync();
+          return index;
+        },
+        deleteRule(index) { this.cssRules.splice(index, 1); this._sync(); },
+        addRule(sel, body, index) { return this.insertRule(`${sel} { ${body} }`, index ?? this.cssRules.length); },
+        removeRule(i) { this.deleteRule(i ?? 0); },
+        replaceSync(text) { el.textContent = String(text); this._rules = null; },
+        _sync() { const rules = this._rules; tg.setText(el[ID], rules.map((r) => r.cssText).join('\n')); this._rules = rules; },
+      };
+      elementSheets.set(el, sheet);
+    }
+    return sheet;
+  }
+  Object.defineProperty(Document.prototype, 'styleSheets', { get() { const l = this.querySelectorAll('style').map(sheetFor); l.item = (i) => l[i] ?? null; return l; }, configurable: true });
+
   class CSSStyleSheet {
     constructor() { this._text = ''; this._el = null; this.disabled = false; }
     replaceSync(text) { this._text = String(text); if (this._el) this._el.textContent = this._text; }
@@ -913,10 +1031,10 @@
 
   // ---- module hooks -------------------------------------------------------------------------
   const webHooks = {
-    netDone(id, ok, status, body, err) {
+    netDone(id, ok, status, body, err, headers, url) {
       const cb = netPending.get(id);
       netPending.delete(id);
-      if (cb) cb(ok, status, body, err);
+      if (cb) cb(ok, status, body, err, headers, url);
       return false;
     },
     scriptDone(id, ok) {

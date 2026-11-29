@@ -29,7 +29,7 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | JavaScript language (ES2025+, WebAssembly) | works | V8 152 (host prebuilt; Android built from source). `Temporal` is **not** available on Android builds (see DECISIONS D3). `javascript:` URLs refused. |
 | Inline classic `<script>` | tested | Run in document order after parsing (not interleaved with parsing: `document.write` is unsupported). |
 | External classic `<script src>` | tested | Fetched like other subresources (broker on network pages); executed in document order once all earlier scripts are available (defer-like: never interleaved with parsing). `async` is treated the same. Failures reported, later scripts still run. |
-| Module scripts (`type=module`) | no | Reported to the console, not run. |
+| Module scripts (`type=module`), dynamic `import()`, `import.meta.url` | tested | Async graph loading, deferred in document order; `nomodule` skipped. No import maps (bare specifiers report an error). |
 | DOM: Node/Element/Text/Document, selectors, attributes, classList, dataset | tested | JS prelude over native primitives (`engine/crates/tangent-js`). |
 | `innerHTML` / `outerHTML`, `createElement`, append/insert/remove | tested | |
 | Inline `style` (`el.style.x`, `setProperty`, `cssText`) | tested | Computed style (`getComputedStyle`) not yet. |
@@ -39,12 +39,18 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | `document.currentScript`, reflected attributes (`src`, `type`, `async`, …) | tested | webpack's automatic publicPath depends on `currentScript.src`. |
 | `innerWidth`/`innerHeight`/`devicePixelRatio`/`screen`, `matchMedia` | tested | From the document's real viewport. Media-query evaluator for a touch phone; unknown features never match; no `change` events yet (viewport changes don't notify). |
 | DOM pre-insertion validity (`HierarchyRequestError`, `NotFoundError`) | tested | Invalid mutations throw instead of crashing the renderer (yahoo.com, pinterest.com aborted before). |
-| `fetch`, `XMLHttpRequest`, storage (`localStorage`, cookies), Workers | no | |
-| Layout APIs (`getBoundingClientRect`, `offsetWidth`, …) | no | |
+| `fetch`, `XMLHttpRequest` (async), `Headers`/`Request`/`Response`, `AbortController` | tested | Through the browser-process broker with CORS + private-network protection (SECURITY.md). All methods; bodies from strings, `URLSearchParams`, `FormData` (multipart), `Blob`, buffers. No cookies/credentials, no streaming bodies, no synchronous XHR (throws). |
+| Inserted `<script>` (createElement/appendChild), `load`/`error` events | tested | Inline ones run immediately; external ones when fetched. Scripts created by `innerHTML` never run (spec). |
+| `localStorage`/`sessionStorage` | works | Per page, in memory only: not persisted (no storage yet). |
+| Cookies, IndexedDB, Service Workers, Workers, WebSockets | no | |
+| Custom elements, `MutationObserver`, `DocumentFragment`, `cloneNode`, `insertAdjacent*` | tested | Shadow DOM is approximated as light DOM (`attachShadow` returns the host): content renders, encapsulation and `<slot>` distribution do not. |
+| Layout queries: `getBoundingClientRect`, `offset*`/`client*`, `getComputedStyle`, `elementFromPoint` | tested | Forced style + layout, like a browser. |
+| `IntersectionObserver`, `ResizeObserver` | works | From real layout; re-checked when the viewport scrolls. |
+| `TextEncoder`/`TextDecoder` (UTF-8), `atob`/`btoa`, `crypto.getRandomValues`/`randomUUID`, `structuredClone`, `MessageChannel`, `history.pushState` | tested | No `crypto.subtle`. `history` changes the URL script sees; the address bar does not follow yet. |
+| CSS-in-JS (`style.sheet.insertRule`), constructable stylesheets, `CSS.supports` | tested | `CSS.supports` answered by Stylo's parser. |
 | Pinch zoom | no | |
 | Accessibility tree | no | Blitz has AccessKit support (feature off); Android bridge not built. |
 | Media (audio/video) | no | Planned via MediaCodec. |
-| Storage, cookies | no | |
 
 ## Browser features implemented natively (no page-script injection)
 

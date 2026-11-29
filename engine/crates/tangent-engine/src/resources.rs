@@ -156,3 +156,68 @@ impl NetHandler for ScriptFetch {
         *self.0.lock().unwrap() = Some(Err(error));
     }
 }
+
+/// Decode a `data:` URL's payload (RFC 2397: optional `;base64`, otherwise percent-encoded).
+pub(crate) fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    let rest = url.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let bytes = percent_decode(data);
+    if meta.trim_end().to_ascii_lowercase().ends_with(";base64") {
+        base64_decode(&bytes)
+    } else {
+        Some(bytes)
+    }
+}
+
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = ((b[i + 1] as char).to_digit(16), (b[i + 2] as char).to_digit(16)) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let (mut buf, mut bits) = (0u32, 0u32);
+    for &c in input {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        } as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn data_urls() {
+        assert_eq!(super::decode_data_url("data:text/javascript;base64,d2luZG93Lng9MQ==").unwrap(), b"window.x=1");
+        assert_eq!(super::decode_data_url("data:,a%20b").unwrap(), b"a b");
+        assert_eq!(super::decode_data_url("data:application/x-javascript; charset=utf-8;base64,YQ==").unwrap(), b"a");
+        assert!(super::decode_data_url("nope").is_none());
+    }
+}

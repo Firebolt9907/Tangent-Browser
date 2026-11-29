@@ -131,12 +131,36 @@ internal class RendererPage(
      *  load, frames, script and deliveries — the only points at which new requests can appear. */
     private fun drainRequests() {
         if (handle == 0L || !hostFetched) return
-        val lines = TangentNative.nativeTakeResourceRequests(handle) ?: return
-        for (line in lines.lineSequence()) {
-            val id = line.substringBefore('\t').toLongOrNull() ?: continue
-            val url = line.substringAfter('\t')
-            client.safely { requestResource((generation shl 32) or id, url) }
+        TangentNative.nativeTakeResourceRequests(handle)?.let { lines ->
+            for (line in lines.lineSequence()) {
+                val id = line.substringBefore('\t').toLongOrNull() ?: continue
+                val url = line.substringAfter('\t')
+                client.safely { requestResource((generation shl 32) or id, url) }
+            }
         }
+        // Script requests: one record each (RS-separated); the id is the first field.
+        TangentNative.nativeTakeScriptRequests(handle)?.let { records ->
+            for (record in records.split('\u001e')) {
+                val id = record.substringBefore('\u001f').toLongOrNull() ?: continue
+                if (record.length > MAX_FETCH_RECORD_CHARS) {
+                    // Would exceed Binder's transaction limit: refuse explicitly, never drop.
+                    TangentNative.nativeDeliverScriptResponse(handle, id, 0, null, -1, null, "Request body too large for the Tangent engine yet")
+                    continue
+                }
+                client.safely { requestFetch((generation shl 32) or id, record) }
+            }
+        }
+    }
+
+    /** Answer to a script request (see [drainRequests]); same generation rule as [deliver]. */
+    fun deliverFetch(requestId: Long, status: Int, headers: String?, body: android.os.ParcelFileDescriptor?, finalUrl: String?, error: String?) {
+        if (handle == 0L || (requestId ushr 32) != generation) {
+            body?.close()
+            return
+        }
+        val fd = body?.detachFd() ?: -1
+        TangentNative.nativeDeliverScriptResponse(handle, requestId and 0xffffffffL, status, headers, fd, finalUrl, error)
+        afterScript()
     }
 
     fun deliver(requestId: Long, data: android.os.ParcelFileDescriptor?, error: String?) {
@@ -229,5 +253,7 @@ internal class RendererPage(
 
     private companion object {
         const val TAG = "TangentRenderer"
+        /** Keeps one requestFetch transaction well under Binder's ~1 MB limit (UTF-16 chars). */
+        const val MAX_FETCH_RECORD_CHARS = 300_000
     }
 }

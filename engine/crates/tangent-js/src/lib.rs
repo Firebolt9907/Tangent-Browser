@@ -23,7 +23,7 @@ use blitz_html::HtmlDocument;
 pub use v8;
 
 mod net;
-pub use net::{GraphStatus, NetRequest};
+pub use net::{is_forbidden_request_header, GraphStatus, NetRequest, NetResponse};
 use net::{ModRoot, ModState, NetKind, RootKind};
 
 /// Maximum time a single script task may run before it is terminated.
@@ -269,39 +269,64 @@ impl ScriptHost {
         std::mem::take(&mut self.state.net.borrow_mut().queue)
     }
 
-    /// Deliver the response body (or the failure) for request `id`.
+    /// Deliver a body-only result for request `id` (loaders without response metadata): success
+    /// is a 200; an error carrying "HTTP nnn" is that status with an empty body.
     pub fn complete_net(&mut self, id: u32, result: Result<Vec<u8>, String>) {
+        let result = match result {
+            Ok(body) => Ok(NetResponse { status: 200, body, ..Default::default() }),
+            Err(e) => match net::http_status_of(&e) {
+                Some(status) => Ok(NetResponse { status, ..Default::default() }),
+                None => Err(e),
+            },
+        };
+        self.complete_net_response(id, result);
+    }
+
+    /// Deliver the response (status, headers, body) or the network failure for request `id`.
+    pub fn complete_net_response(&mut self, id: u32, result: Result<NetResponse, String>) {
         let Some(kind) = self.state.net.borrow_mut().kinds.remove(&id) else { return };
+        // Scripts and modules only run from successful responses.
+        let as_body = |r: &Result<NetResponse, String>| -> Result<Vec<u8>, String> {
+            match r {
+                Ok(resp) if (200..300).contains(&resp.status) => Ok(resp.body.clone()),
+                Ok(resp) => Err(format!("HTTP {}", resp.status)),
+                Err(e) => Err(e.clone()),
+            }
+        };
         match kind {
             NetKind::Fetch => {
                 // An HTTP error status is a response (fetch resolves with !ok); only a network
-                // failure rejects.
-                let (ok, status, body, err) = match result {
-                    Ok(b) => (true, 200u16, Some(b), String::new()),
-                    Err(e) => match net::http_status_of(&e) {
-                        Some(code) => (true, code, Some(Vec::new()), String::new()),
-                        None => (false, 0, None, e),
-                    },
+                // failure (or a CORS refusal, reported by the embedder as one) rejects.
+                let (ok, resp, err) = match result {
+                    Ok(r) => (true, r, String::new()),
+                    Err(e) => (false, NetResponse::default(), e),
                 };
                 self.call_hook("netDone", |s| {
-                    let body: v8::Local<v8::Value> = match body {
-                        Some(b) => {
-                            let store = v8::ArrayBuffer::new_backing_store_from_vec(b).make_shared();
-                            v8::ArrayBuffer::with_backing_store(s, &store).into()
-                        }
-                        None => v8::null(s).into(),
+                    let body: v8::Local<v8::Value> = if ok {
+                        let store = v8::ArrayBuffer::new_backing_store_from_vec(resp.body).make_shared();
+                        v8::ArrayBuffer::with_backing_store(s, &store).into()
+                    } else {
+                        v8::null(s).into()
                     };
+                    let headers: Vec<v8::Local<v8::Value>> = resp
+                        .headers
+                        .iter()
+                        .flat_map(|(k, v)| [k.as_str(), v.as_str()])
+                        .map(|t| v8::String::new(s, t).unwrap().into())
+                        .collect();
                     vec![
                         v8::Number::new(s, id as f64).into(),
                         v8::Boolean::new(s, ok).into(),
-                        v8::Number::new(s, status as f64).into(),
+                        v8::Number::new(s, resp.status as f64).into(),
                         body,
                         v8::String::new(s, &err).unwrap().into(),
+                        v8::Array::new_with_elements(s, &headers).into(),
+                        v8::String::new(s, &resp.url).unwrap().into(),
                     ]
                 });
             }
             NetKind::ClassicScript(node, url) => {
-                let ok = match result {
+                let ok = match as_body(&result) {
                     Ok(bytes) => {
                         let src = String::from_utf8_lossy(&bytes).into_owned();
                         self.set_current_script(Some(node));
@@ -317,7 +342,7 @@ impl ScriptHost {
                 self.script_done(node, ok);
             }
             NetKind::Module(url) => {
-                match result {
+                match as_body(&result) {
                     Ok(bytes) => {
                         let src = String::from_utf8_lossy(&bytes).into_owned();
                         let state = self.state.clone();
@@ -741,6 +766,16 @@ fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<v8::HandleScope>>) -> 
         let line = msg.get_line_number(tc).unwrap_or(0);
         text = format!("{text} (line {line})");
     }
+    // Include the first frames of the JS stack: "line 1" of a minified bundle says nothing.
+    if let Ok(obj) = v8::Local::<v8::Object>::try_from(exc) {
+        let key = v8::String::new(tc, "stack").unwrap();
+        if let Some(stack) = obj.get(tc, key.into()).filter(|v| v.is_string()) {
+            let frames: Vec<String> = stack.to_rust_string_lossy(tc).lines().skip(1).take(4).map(|l| l.trim().to_owned()).collect();
+            if !frames.is_empty() {
+                text = format!("{text}\n    {}", frames.join("\n    "));
+            }
+        }
+    }
     text
 }
 
@@ -928,9 +963,29 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
         },
         // ---- network (performed by the embedder; see net.rs) ----
         "netRequest" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // (method, url, [name, value, ...], body ArrayBuffer | null)
             let st = state(s);
             let (method, url) = (arg_str(s, &a, 0), arg_str(s, &a, 1));
-            let id = st.net.borrow_mut().request(&method, &url, NetKind::Fetch);
+            let mut headers = Vec::new();
+            if let Ok(arr) = v8::Local::<v8::Array>::try_from(a.get(2)) {
+                let n = arr.length();
+                let mut i = 0;
+                while i + 1 < n {
+                    let k = arr.get_index(s, i).map(|v| v.to_rust_string_lossy(s)).unwrap_or_default();
+                    let v = arr.get_index(s, i + 1).map(|v| v.to_rust_string_lossy(s)).unwrap_or_default();
+                    headers.push((k, v));
+                    i += 2;
+                }
+            }
+            let body = match v8::Local::<v8::ArrayBuffer>::try_from(a.get(3)) {
+                Ok(ab) => {
+                    let len = ab.byte_length();
+                    let store = ab.get_backing_store();
+                    store.iter().take(len).map(|b| b.get()).collect() // safe copy ([Cell<u8>])
+                }
+                Err(_) => Vec::new(),
+            };
+            let id = st.net.borrow_mut().request_full(&method, &url, headers, body, NetKind::Fetch);
             rv.set(v8::Number::new(s, id as f64).into());
         },
         "loadScript" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {

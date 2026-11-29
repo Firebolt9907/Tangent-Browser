@@ -29,6 +29,8 @@ pub mod probes;
 pub mod resources;
 pub use damage::Damage;
 pub use resources::ResourceLoader;
+#[cfg(feature = "js")]
+pub use tangent_js::{NetRequest, NetResponse};
 
 /// Physical-pixel viewport plus device scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +107,9 @@ pub struct Page {
     /// The viewport scrolled since script last heard about it (coalesced to once per frame).
     #[cfg(feature = "js")]
     viewport_moved: bool,
+    /// Host-fetched pages: script requests for the embedder (see `take_script_requests`).
+    #[cfg(feature = "js")]
+    script_outbox: Vec<tangent_js::NetRequest>,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -159,6 +164,26 @@ impl Page {
         #[cfg(feature = "js")]
         page.start_scripts();
         page
+    }
+
+    /// Requests page script made (fetch/XHR, inserted scripts, ES modules) on a host-fetched page,
+    /// with method, headers, body, mode and destination. The embedder must apply the fetch
+    /// security rules (CORS for `mode == "cors"`, private-network protection, no credentials)
+    /// before answering with [`deliver_script_response`](Self::deliver_script_response).
+    #[cfg(feature = "js")]
+    pub fn take_script_requests(&mut self) -> Vec<tangent_js::NetRequest> {
+        self.pump_script_net();
+        std::mem::take(&mut self.script_outbox)
+    }
+
+    /// Answer a request from [`take_script_requests`](Self::take_script_requests). A network or
+    /// security failure is `Err` (script sees a network error); HTTP error statuses are `Ok`.
+    #[cfg(feature = "js")]
+    pub fn deliver_script_response(&mut self, id: u32, result: Result<tangent_js::NetResponse, String>) {
+        if let Some(host) = self.script.as_mut() {
+            host.complete_net_response(id, result);
+        }
+        self.pump_scripts();
     }
 
     /// Subresource requests made since the last call, as `(request id, absolute URL)`.
@@ -219,6 +244,8 @@ impl Page {
             script_net_done: Default::default(),
             #[cfg(feature = "js")]
             viewport_moved: false,
+            #[cfg(feature = "js")]
+            script_outbox: Vec::new(),
         }
     }
 
@@ -520,8 +547,20 @@ impl Page {
             let issued = !requests.is_empty();
             for r in requests {
                 let refuse = |why: String| self.script_net_done.lock().unwrap().push((r.id, Err(why)));
+                // data: URLs (e.g. `<script src="data:text/javascript;base64,...">`) carry their
+                // bytes inline: decode here, never send them to the network.
+                if r.url.starts_with("data:") {
+                    let result = resources::decode_data_url(&r.url).ok_or_else(|| format!("Malformed data: URL"));
+                    self.script_net_done.lock().unwrap().push((r.id, result));
+                    continue;
+                }
+                // Host-fetched pages: the embedder performs it with full metadata and policy.
+                if self.host_net.is_some() {
+                    self.script_outbox.push(r);
+                    continue;
+                }
                 if r.method != "GET" && r.method != "HEAD" {
-                    refuse(format!("{} requests are not supported by the Tangent engine yet (only GET)", r.method));
+                    refuse(format!("{} requests need a host-fetched page (this loader only does GET)", r.method));
                     continue;
                 }
                 let (Some(net), Ok(url)) = (self.net.as_ref(), blitz_traits::net::Url::parse(&r.url)) else {

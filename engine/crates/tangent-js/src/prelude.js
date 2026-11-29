@@ -30,7 +30,14 @@
     if (!(node instanceof Node)) throw new TypeError('parameter is not of type Node');
     return node[ID];
   };
-  const toList = (ids) => Object.freeze(ids.map(wrap).filter(Boolean));
+  // NodeList / HTMLCollection: an array (indexing, length, iteration, forEach) plus item().
+  const listItem = function (i) { return this[i] ?? null; };
+  const toList = (ids) => {
+    const a = ids.map(wrap).filter(Boolean);
+    Object.defineProperty(a, 'item', { value: listItem });
+    Object.defineProperty(a, 'namedItem', { value: (n) => a.find((e) => e.id === n || e.getAttribute?.('name') === n) ?? null });
+    return Object.freeze(a);
+  };
 
   // ---- events ----------------------------------------------------------------------------
   class Event {
@@ -651,6 +658,20 @@
     if (t.startsWith('(')) return cssSupportsCondition(t);
     return t.includes(':') && tg.cssSupports(t);
   }
+  // window.screen and screen.orientation are EventTargets (change events) with live geometry.
+  class ScreenOrientation extends EventTarget {
+    get type() { const [w, h] = vp(); return h >= w ? 'portrait-primary' : 'landscape-primary'; }
+    get angle() { return 0; }
+    lock() { return Promise.reject(new DOMException('Orientation lock is not supported', 'NotSupportedError')); }
+    unlock() {}
+  }
+  class Screen extends EventTarget {
+    constructor() { super(); this.orientation = new ScreenOrientation(); }
+    get width() { return vp()[0]; } get height() { return vp()[1]; }
+    get availWidth() { return vp()[0]; } get availHeight() { return vp()[1]; }
+    get colorDepth() { return 24; } get pixelDepth() { return 24; }
+  }
+  const screenObject = new Screen();
   const CSS = {
     escape: (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c),
     supports: (a, b) => (b === undefined ? cssSupportsCondition(a) : tg.cssSupports(`${a}: ${b}`)),
@@ -671,11 +692,7 @@
     get innerWidth() { return vp()[0]; }, get innerHeight() { return vp()[1]; },
     get outerWidth() { return vp()[0]; }, get outerHeight() { return vp()[1]; },
     get devicePixelRatio() { return vp()[2]; },
-    get screen() {
-      const [w, h] = vp();
-      return Object.freeze({ width: w, height: h, availWidth: w, availHeight: h, colorDepth: 24, pixelDepth: 24,
-        orientation: Object.freeze({ type: h >= w ? 'portrait-primary' : 'landscape-primary', angle: 0 }) });
-    },
+    get screen() { return screenObject; },
     performance: Object.freeze({ now: () => tg.now() }),
     setTimeout: (fn, d, ...a) => addTimer(fn, d, a, false),
     setInterval: (fn, d, ...a) => addTimer(fn, d, a, true),

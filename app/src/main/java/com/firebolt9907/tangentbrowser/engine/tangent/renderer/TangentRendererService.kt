@@ -50,6 +50,10 @@ class TangentRendererService : Service() {
             val page = pages[pageId]
             if (page != null) page.deliver(requestId, data, error) else data?.close()
         }
+        override fun deliverFetch(pageId: Int, requestId: Long, status: Int, headers: String?, body: android.os.ParcelFileDescriptor?, finalUrl: String?, error: String?) = post {
+            val page = pages[pageId]
+            if (page != null) page.deliverFetch(requestId, status, headers, body, finalUrl, error) else body?.close()
+        }
         override fun attachFrameBuffer(pageId: Int, frame: android.os.SharedMemory?, width: Int, height: Int, density: Float) = post {
             val page = pages[pageId]
             if (frame != null && page != null) page.attachFrameBuffer(frame, width, height, density) else frame?.close()

@@ -29,6 +29,11 @@ internal object TangentNative {
     @JvmStatic external fun nativeTakeResourceRequests(handle: Long): String?
     /** Deliver a brokered body: [fd] ownership passes to native (or -1 with [error]). */
     @JvmStatic external fun nativeDeliverResource(handle: Long, id: Long, fd: Int, error: String?)
+    /** Script requests (fetch/XHR, inserted scripts, modules); encoding in the JNI crate. */
+    @JvmStatic external fun nativeTakeScriptRequests(handle: Long): String?
+    @JvmStatic external fun nativeDeliverScriptResponse(
+        handle: Long, id: Long, status: Int, headers: String?, fd: Int, finalUrl: String?, error: String?,
+    )
     @JvmStatic external fun nativeDestroy(handle: Long)
     @JvmStatic external fun nativeResize(handle: Long, width: Int, height: Int, scale: Float)
     @JvmStatic external fun nativeScrollBy(handle: Long, dx: Float, dy: Float): Boolean

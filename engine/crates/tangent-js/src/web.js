@@ -59,7 +59,11 @@
       requestSubmit() { this.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); },
     }),
     h1: htmlClass('HTMLHeadingElement'), head: htmlClass('HTMLHeadElement'), hr: htmlClass('HTMLHRElement'), html: htmlClass('HTMLHtmlElement'),
-    iframe: htmlClass('HTMLIFrameElement', HTMLElement, { get contentWindow() { return null; }, get contentDocument() { return null; } }),
+    iframe: htmlClass('HTMLIFrameElement', HTMLElement, {
+      // The frame's own realm (same-origin frames are scriptable; cross-origin access throws).
+      get contentWindow() { return tg.frameWindow(this[ID]); },
+      get contentDocument() { const w = this.contentWindow; try { return w ? w.document : null; } catch { return null; } },
+    }),
     img: htmlClass('HTMLImageElement', HTMLElement, {
       get complete() { return true; }, get naturalWidth() { return 0; }, get naturalHeight() { return 0; },
       get alt() { return this.getAttribute('alt') ?? ''; }, set alt(v) { this.setAttribute('alt', v); },
@@ -143,9 +147,10 @@
   // ---- DOM additions ------------------------------------------------------------------------
   const nodeExtras = {
     cloneNode(deep = false) {
-      if (this instanceof DocumentFragment) { const f = new DocumentFragment(); if (deep) for (const c of this.childNodes) f.appendChild(c.cloneNode(true)); return f; }
+      if (this instanceof DocumentFragment) { const f = new DocumentFragment(); if (deep) for (const c of this.childNodes) f.appendChild(c.cloneNode(true)); upgradeDefined(f); return f; }
       const c = wrap(tg.clone(this[ID], !!deep));
       if (c && startedScripts.has(this)) startedScripts.add(c); // a clone keeps "already started"
+      upgradeDefined(c);
       return c;
     },
     getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; },
@@ -259,6 +264,45 @@
     hasStorageAccess() { return Promise.resolve(false); },
   };
   for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(documentExtras))) Object.defineProperty(Document.prototype, k, { ...d, configurable: true });
+  // DOMParser / document.implementation.createHTMLDocument: a detached html/head/body tree parsed
+  // by the real HTML parser (via innerHTML), behind a Document-like object. Scripts in it never run.
+  class ParsedDocument {
+    constructor(html) {
+      const root = document.createElement('html');
+      const head = document.createElement('head'), body = document.createElement('body');
+      root.appendChild(head); root.appendChild(body);
+      const text = String(html ?? '');
+      const headMatch = /<head[^>]*>([\s\S]*?)<\/head>/i.exec(text);
+      const bodyMatch = /<body[^>]*>([\s\S]*)<\/body>/i.exec(text);
+      if (headMatch) head.innerHTML = headMatch[1];
+      body.innerHTML = bodyMatch ? bodyMatch[1] : (headMatch ? text.slice(headMatch.index + headMatch[0].length) : text.replace(/<!doctype[^>]*>|<\/?html[^>]*>/gi, ''));
+      const t = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(text);
+      Object.assign(this, { documentElement: root, head, body, _title: t ? t[1] : '' });
+    }
+    get title() { return this._title; }
+    get nodeType() { return 9; } get nodeName() { return '#document'; }
+    get childNodes() { return [this.documentElement]; } get firstChild() { return this.documentElement; }
+    get children() { return [this.documentElement]; }
+    querySelector(s) { return this.documentElement.matches(s) ? this.documentElement : this.documentElement.querySelector(s); }
+    querySelectorAll(s) { return this.documentElement.querySelectorAll(s); }
+    getElementById(id) { return this.documentElement.querySelector('#' + CSS.escape(String(id))); }
+    getElementsByTagName(t) { return this.documentElement.getElementsByTagName(t); }
+    getElementsByClassName(c) { return this.documentElement.getElementsByClassName(c); }
+    createElement(t) { return document.createElement(t); } createTextNode(t) { return document.createTextNode(t); }
+    createDocumentFragment() { return new DocumentFragment(); } importNode(n, d) { return n.cloneNode(d); } adoptNode(n) { n.remove(); return n; }
+  }
+  class DOMParser {
+    parseFromString(str, type) {
+      const t = String(type);
+      if (t !== 'text/html' && t !== 'image/svg+xml' && t !== 'application/xml' && t !== 'text/xml' && t !== 'application/xhtml+xml') throw new TypeError(`Unsupported type '${t}'`);
+      return new ParsedDocument(str); // XML is parsed as HTML (no XML parser yet)
+    }
+  }
+  const implementation = {
+    createHTMLDocument(title = '') { const d = new ParsedDocument(''); d._title = String(title); return d; },
+    hasFeature() { return true; },
+  };
+  Object.defineProperty(Document.prototype, 'implementation', { get() { return implementation; }, configurable: true });
   const NodeFilter = Object.freeze({ FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 });
 
   // ---- script insertion, custom elements and mutation records --------------------------------
@@ -321,13 +365,18 @@
     if (el._ceUpgraded) return;
     el._ceUpgraded = true;
     upgrading = el[ID];
-    wrappers.delete(el[ID]);
-    let inst;
-    try { inst = Reflect.construct(def, []); } catch (e) { reportError(e); upgrading = null; wrappers.set(el[ID], el); return; }
-    upgrading = null;
-    inst._ceUpgraded = true;
+    try { Reflect.construct(def, []); } catch (e) { reportError(e); } finally { upgrading = null; }
     const observed = def.observedAttributes || [];
-    for (const a of observed) { const v = inst.getAttribute(a); if (v !== null) callback(inst, 'attributeChangedCallback', a, null, v); }
+    for (const a of observed) { const v = el.getAttribute(a); if (v !== null) callback(el, 'attributeChangedCallback', a, null, v); }
+  }
+  // Defined custom elements are upgraded as soon as they are created by the parser (innerHTML)
+  // or by cloning, connected or not (the spec's custom element reactions).
+  function upgradeDefined(root) {
+    if (!customRegistry.size || !(root instanceof Element || root instanceof DocumentFragment)) return;
+    for (const el of root instanceof Element ? [root, ...root.querySelectorAll('*')] : root.querySelectorAll('*')) {
+      const def = customRegistry.get(el.localName);
+      if (def && !el._ceUpgraded) upgrade(el, def);
+    }
   }
   function callback(el, name, ...args) {
     try { el[name](...args); } catch (e) { reportError(e); }
@@ -1068,6 +1117,12 @@
     afterModule(evaluation, namespace) {
       return evaluation && typeof evaluation.then === 'function' ? evaluation.then(() => namespace) : namespace;
     },
+    wrapNode(id) { return wrap(id); },
+    frameLoaded(id) {
+      const el = wrap(id);
+      if (el) dispatch(el, new Event('load'));
+      return false;
+    },
     hostMessage(kind, data) {
       const h = hostMessageHandlers.get(kind);
       if (h) h(data);
@@ -1084,7 +1139,7 @@
     HTMLElement, SVGElement, SVGGraphicsElement, SVGSVGElement, HTMLMediaElement, HTMLTemplateElement,
     ...Object.fromEntries(Object.values(elementClasses).filter((c) => c !== HTMLElement).map((c) => [c.name, c])),
     NodeFilter, DOMRect, DOMRectReadOnly: DOMRect, MutationObserver, MutationRecord, customElements,
-    TextEncoder, TextDecoder, btoa, atob, Blob, File, FormData, CSSStyleSheet,
+    TextEncoder, TextDecoder, btoa, atob, Blob, File, FormData, CSSStyleSheet, DOMParser,
     fetch, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, AbortController, AbortSignal,
     localStorage, sessionStorage, history, queueMicrotask, structuredClone, postMessage, reportError,
     MessageChannel, MessagePort, MessageEvent, BroadcastChannel, requestIdleCallback, cancelIdleCallback,

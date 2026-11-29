@@ -22,7 +22,9 @@ use blitz_html::HtmlDocument;
 
 pub use v8;
 
+mod frames;
 mod net;
+pub use frames::FrameFactory;
 pub use net::{is_forbidden_request_header, GraphStatus, NetRequest, NetResponse};
 use net::{ModRoot, ModState, NetKind, RootKind};
 
@@ -71,6 +73,13 @@ struct State {
     cookies: RefCell<String>,
     /// Initial `localStorage` contents for this origin (JSON object), from the embedder.
     local_storage: RefCell<String>,
+    /// `<iframe>` element id -> the frame's V8 context (for `contentWindow`).
+    frame_contexts: RefCell<std::collections::HashMap<u64, v8::Global<v8::Context>>>,
+    /// Frame pipelines: external script bodies by request id.
+    doc_script_results: RefCell<std::collections::HashMap<u32, Result<String, String>>>,
+    /// Promise rejections without a handler, reported after the microtask checkpoint unless a
+    /// handler is attached by then (identity hash, message).
+    rejections: RefCell<Vec<(i32, String)>>,
 }
 
 thread_local! {
@@ -101,6 +110,7 @@ fn with_isolate<R>(f: impl FnOnce(&mut v8::OwnedIsolate) -> R) -> R {
             iso.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
             iso.set_host_import_module_dynamically_callback(dynamic_import_cb);
             iso.set_host_initialize_import_meta_object_callback(import_meta_cb);
+            iso.set_promise_reject_callback(promise_reject_cb);
             iso
         });
         f(iso)
@@ -115,6 +125,17 @@ pub struct ScriptHost {
     state: Rc<State>,
     /// Re-entrancy guard for [`settle_modules`](Self::settle_modules).
     settling: Cell<bool>,
+    /// Child `<iframe>` documents (each with its own host).
+    frames: Vec<frames::ChildFrame>,
+    /// Builds frame documents; frames are not loaded without one.
+    frame_factory: Option<FrameFactory>,
+    /// This host's own document-script pipeline (frame documents; the engine drives the root's).
+    pipeline: Option<frames::DocPipeline>,
+    /// Request id -> the iframe whose (descendant) host made it.
+    routes: std::collections::HashMap<u32, NodeId>,
+    depth: usize,
+    /// V8 security token (the document's origin).
+    token: String,
 }
 
 impl ScriptHost {
@@ -131,11 +152,19 @@ impl ScriptHost {
             host_events: RefCell::new(Vec::new()),
             cookies: RefCell::new(String::new()),
             local_storage: RefCell::new(String::new()),
+            frame_contexts: RefCell::new(Default::default()),
+            doc_script_results: RefCell::new(Default::default()),
+            rejections: RefCell::new(Vec::new()),
         });
+        // Same-origin documents share a security token so frames are scriptable from their parent.
+        let token = frames::origin_of(url).unwrap_or_else(|| format!("opaque:{:p}", Rc::as_ptr(&state)));
         with_isolate(|isolate| {
             v8::scope!(let hs, isolate);
             let context = v8::Context::new(hs, Default::default());
             context.set_slot(state.clone());
+            // Internalized: V8 compares tokens by identity, so equal origins must be one string.
+            let tok = v8::String::new_from_utf8(hs, token.as_bytes(), v8::NewStringType::Internalized).unwrap();
+            context.set_security_token(tok.into());
             let scope = &mut v8::ContextScope::new(hs, context);
             let natives = build_natives(scope);
             let src = v8::String::new(scope, &PRELUDE).unwrap();
@@ -152,6 +181,12 @@ impl ScriptHost {
                 hooks: v8::Global::new(scope, hooks),
                 state,
                 settling: Cell::new(false),
+                frames: Vec::new(),
+                frame_factory: None,
+                pipeline: None,
+                routes: Default::default(),
+                depth: 0,
+                token,
             }
         })
     }
@@ -299,8 +334,15 @@ impl ScriptHost {
 
     /// Requests page script has made since the last call. The embedder performs each one and
     /// answers with [`complete_net`](Self::complete_net) (in any order, possibly much later).
-    pub fn take_net_requests(&self) -> Vec<NetRequest> {
-        std::mem::take(&mut self.state.net.borrow_mut().queue)
+    pub fn take_net_requests(&mut self) -> Vec<NetRequest> {
+        let mut out = std::mem::take(&mut self.state.net.borrow_mut().queue);
+        for f in &mut self.frames {
+            for r in f.host.take_net_requests() {
+                self.routes.insert(r.id, f.iframe);
+                out.push(r);
+            }
+        }
+        out
     }
 
     /// Deliver a body-only result for request `id` (loaders without response metadata): success
@@ -318,6 +360,13 @@ impl ScriptHost {
 
     /// Deliver the response (status, headers, body) or the network failure for request `id`.
     pub fn complete_net_response(&mut self, id: u32, result: Result<NetResponse, String>) {
+        if let Some(iframe) = self.routes.remove(&id) {
+            if let Some(i) = self.frames.iter().position(|f| f.iframe == iframe) {
+                self.frames[i].host.complete_net_response(id, result);
+                self.after_frame_activity(i);
+            }
+            return;
+        }
         let Some(kind) = self.state.net.borrow_mut().kinds.remove(&id) else { return };
         // Scripts and modules only run from successful responses.
         let as_body = |r: &Result<NetResponse, String>| -> Result<Vec<u8>, String> {
@@ -374,6 +423,22 @@ impl ScriptHost {
                     }
                 };
                 self.script_done(node, ok);
+            }
+            NetKind::Frame(iframe, url) => {
+                let final_url = match &result { Ok(r) if !r.url.is_empty() => r.url.clone(), _ => url.clone() };
+                match as_body(&result) {
+                    Ok(bytes) => self.attach_frame(iframe, &String::from_utf8_lossy(&bytes), &final_url, None),
+                    Err(e) => {
+                        self.report("warn", format!("Failed to load frame {url}: {e}"));
+                        let token = self.token.clone();
+                        self.attach_frame(iframe, "", "about:blank", Some(token));
+                    }
+                }
+            }
+            NetKind::DocScript => {
+                let r = as_body(&result).map(|b| String::from_utf8_lossy(&b).into_owned());
+                self.state.doc_script_results.borrow_mut().insert(id, r);
+                self.pump_pipeline();
             }
             NetKind::Module(url) => {
                 match as_body(&result) {
@@ -534,6 +599,20 @@ impl ScriptHost {
 
     /// Milliseconds until the earliest pending timer is due, or `None` when there are no timers.
     pub fn next_timer_ms(&mut self) -> Option<f64> {
+        let mut min: Option<f64> = None;
+        for f in &mut self.frames {
+            if let Some(t) = f.host.next_timer_ms() {
+                min = Some(min.map_or(t, |m: f64| m.min(t)));
+            }
+        }
+        let own = self.own_next_timer_ms();
+        match (own, min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn own_next_timer_ms(&mut self) -> Option<f64> {
         let hooks = self.hooks.clone();
         self.enter(|scope| {
             let hooks = v8::Local::new(scope, &hooks);
@@ -548,15 +627,219 @@ impl ScriptHost {
     /// Run every timer that is due now.
     pub fn run_timers(&mut self) {
         self.call_hook("runTimers", |_| vec![]);
+        for i in 0..self.frames.len() {
+            self.frames[i].host.run_timers();
+            self.after_frame_activity(i);
+        }
     }
 
-    /// True (once) if script changed the DOM since the last call.
+    /// True (once) if script changed the DOM (this document or a frame's) since the last call.
     pub fn take_mutated(&self) -> bool {
-        self.state.mutated.replace(false)
+        let mut any = self.state.mutated.replace(false);
+        for f in &self.frames {
+            any |= f.host.take_mutated();
+        }
+        any
     }
 
     pub fn take_console(&self) -> Vec<ConsoleMessage> {
-        std::mem::take(&mut *self.state.console.borrow_mut())
+        let mut out = std::mem::take(&mut *self.state.console.borrow_mut());
+        for f in &self.frames {
+            out.extend(f.host.take_console());
+        }
+        out
+    }
+
+    // ---- frames ------------------------------------------------------------------------------
+
+    /// Enable `<iframe>` loading: frames' documents are built by `factory` (the engine's net
+    /// provider and settings). The document must have been created with
+    /// `DocumentConfig::external_iframe_loading`.
+    pub fn set_frame_factory(&mut self, factory: FrameFactory) {
+        self.frame_factory = Some(factory);
+    }
+
+    /// Start loading iframes the document (or script) added since the last call, in this
+    /// document and in its frames. Call after script runs and after parsing.
+    pub fn pump_frames(&mut self) {
+        if self.frame_factory.is_none() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.state.doc.borrow_mut().pending_iframe_loads);
+        for iframe in pending {
+            self.start_frame_load(iframe);
+        }
+        for i in 0..self.frames.len() {
+            self.frames[i].host.pump_frames();
+        }
+    }
+
+    fn start_frame_load(&mut self, iframe: NodeId) {
+        if self.depth + 1 >= frames::MAX_FRAME_DEPTH {
+            self.report("warn", "Not loading iframe: nesting too deep".into());
+            return;
+        }
+        let (srcdoc, src, base) = {
+            let doc = self.state.doc.borrow();
+            let Some(el) = doc.get_node(iframe).and_then(|n| n.element_data()) else { return };
+            (
+                el.attr(local_name!("srcdoc")).map(str::to_owned),
+                el.attr(local_name!("src")).map(str::to_owned),
+                doc.base_url().clone(),
+            )
+        };
+        let parent_token = self.token.clone();
+        if let Some(html) = srcdoc {
+            return self.attach_frame(iframe, &html, base.as_str(), Some(parent_token));
+        }
+        match src.filter(|s| !s.trim().is_empty()).and_then(|s| base.join(s.trim()).ok()) {
+            Some(url) if url.scheme() == "about" => self.attach_frame(iframe, "", "about:blank", Some(parent_token)),
+            Some(url) => {
+                let u = url.to_string();
+                self.state.net.borrow_mut().request("GET", &u, NetKind::Frame(iframe, u.clone()));
+            }
+            None => self.attach_frame(iframe, "", "about:blank", Some(parent_token)),
+        }
+    }
+
+    /// Build a frame document for `iframe`, give it its own script realm and run its scripts.
+    /// `inherit_token`: `about:blank`/`srcdoc` frames inherit the parent's origin.
+    fn attach_frame(&mut self, iframe: NodeId, html: &str, url: &str, inherit_token: Option<String>) {
+        let Some(factory) = self.frame_factory.clone() else { return };
+        if let Some(pos) = self.frames.iter().position(|f| f.iframe == iframe) {
+            self.frames.remove(pos);
+            self.routes.retain(|_, f| *f != iframe);
+        }
+        let doc = Rc::new(RefCell::new(factory(html, url)));
+        self.state.doc.borrow_mut().set_sub_document(iframe, Box::new(frames::SharedFrameDoc(doc.clone())));
+        self.state.mutated.set(true);
+        let mut child = ScriptHost::new(doc, url);
+        child.frame_factory = Some(factory);
+        child.depth = self.depth + 1;
+        if let Some(t) = inherit_token {
+            child.token = t;
+        }
+        self.link_frame(&child, iframe);
+        self.state.frame_contexts.borrow_mut().insert(iframe.as_u64(), child.context.clone());
+        self.frames.push(frames::ChildFrame { iframe, host: child, loaded: false });
+        let i = self.frames.len() - 1;
+        self.frames[i].host.start_pipeline();
+        self.after_frame_activity(i);
+    }
+
+    /// Give the frame's realm its security token and `parent` / `top` / `frameElement`.
+    fn link_frame(&mut self, child: &ScriptHost, iframe: NodeId) {
+        let parent_ctx = self.context.clone();
+        let child_ctx = child.context.clone();
+        let child_token = child.token.clone();
+        let hooks = self.hooks.clone();
+        with_isolate(|isolate| {
+            v8::scope!(let hs, isolate);
+            let pc = v8::Local::new(hs, &parent_ctx);
+            let cc = v8::Local::new(hs, &child_ctx);
+            let tok = v8::String::new_from_utf8(hs, child_token.as_bytes(), v8::NewStringType::Internalized).unwrap();
+            cc.set_security_token(tok.into());
+            let scope = &mut v8::ContextScope::new(hs, pc);
+            let parent_global = pc.global(scope);
+            let top_key = v8::String::new(scope, "top").unwrap();
+            let top = parent_global.get(scope, top_key.into()).filter(|v| v.is_object()).unwrap_or(parent_global.into());
+            let hooks = v8::Local::new(scope, &hooks);
+            let frame_element = get_fn(scope, hooks, "wrapNode")
+                .and_then(|f| {
+                    let recv = v8::undefined(scope).into();
+                    let id = v8::Number::new(scope, id_js(iframe)).into();
+                    f.call(scope, recv, &[id])
+                })
+                .unwrap_or_else(|| v8::null(scope).into());
+            let child_global = cc.global(scope);
+            for (name, value) in [("parent", parent_global.into()), ("top", top), ("frameElement", frame_element)] {
+                let key = v8::String::new(scope, name).unwrap();
+                child_global.define_own_property(scope, key.into(), value, v8::PropertyAttribute::READ_ONLY);
+            }
+        });
+    }
+
+    /// After a frame ran script or received data: continue its pipeline, load its frames, and
+    /// fire `load` at the iframe once its document finished loading.
+    fn after_frame_activity(&mut self, i: usize) {
+        let finished = {
+            let f = &mut self.frames[i];
+            f.host.pump_pipeline(); // a module or script may have arrived
+            f.host.pump_frames();
+            f.host.pipeline.as_ref().is_some_and(|p| p.load_fired) && !f.loaded
+        };
+        if finished {
+            self.frames[i].loaded = true;
+            let iframe = self.frames[i].iframe;
+            self.call_hook("frameLoaded", |s| vec![v8::Number::new(s, id_js(iframe)).into()]);
+        }
+    }
+
+    /// Start this (frame) document's script pipeline: classic scripts in order (external ones
+    /// fetched first), modules deferred, then `DOMContentLoaded`/`load`.
+    fn start_pipeline(&mut self) {
+        let mut p = frames::DocPipeline::default();
+        for (node, s) in self.document_scripts() {
+            let slot = match s {
+                DocScript::Inline(t) => frames::Slot::Inline(t),
+                DocScript::External(url) => {
+                    let id = self.state.net.borrow_mut().request("GET", &url, NetKind::DocScript);
+                    frames::Slot::External(url, id)
+                }
+                DocScript::Module { url, source } => frames::Slot::Module(self.add_document_module(url.as_deref(), source.as_deref())),
+                DocScript::Unsupported(why) => frames::Slot::Unsupported(why),
+            };
+            p.queue.push_back((node, slot));
+        }
+        self.pipeline = Some(p);
+        self.pump_pipeline();
+    }
+
+    fn pump_pipeline(&mut self) {
+        let Some(mut p) = self.pipeline.take() else { return };
+        while let Some((node, slot)) = p.queue.front() {
+            let node = *node;
+            match slot {
+                frames::Slot::Inline(t) => {
+                    let t = t.clone();
+                    self.set_current_script(Some(node));
+                    let _ = self.eval(&t);
+                    self.set_current_script(None);
+                }
+                frames::Slot::External(url, id) => {
+                    let Some(r) = self.state.doc_script_results.borrow_mut().remove(id) else { break };
+                    let url = url.clone();
+                    match r {
+                        Ok(src) => {
+                            self.set_current_script(Some(node));
+                            let _ = self.eval_external(&src, &url);
+                            self.set_current_script(None);
+                        }
+                        Err(e) => self.report("warn", format!("Failed to load script {url}: {e}")),
+                    }
+                }
+                frames::Slot::Module(h) => {
+                    let h = *h;
+                    match self.document_module_status(h) {
+                        GraphStatus::Pending => break,
+                        GraphStatus::Ready => self.run_document_module(h),
+                        GraphStatus::Failed(e) => self.report("error", e),
+                    }
+                }
+                frames::Slot::Unsupported(why) => {
+                    let why = why.clone();
+                    self.report("warn", why);
+                }
+            }
+            p.queue.pop_front();
+        }
+        if p.queue.is_empty() && !p.load_fired {
+            p.load_fired = true;
+            self.pipeline = Some(p);
+            self.fire_load_events();
+            return;
+        }
+        self.pipeline = Some(p);
     }
 
     fn report(&self, level: &'static str, text: String) {
@@ -602,6 +885,11 @@ impl ScriptHost {
                 let scope = &mut v8::ContextScope::new(hs, ctx);
                 let r = f(scope);
                 scope.perform_microtask_checkpoint();
+                // Unhandled rejections still unhandled after the checkpoint are reported.
+                if let Some(st) = scope.get_current_context().get_slot::<State>() {
+                    let pending = std::mem::take(&mut *st.rejections.borrow_mut());
+                    st.console.borrow_mut().extend(pending.into_iter().map(|(_, text)| ConsoleMessage { level: "error", text }));
+                }
                 r
             };
             WATCHDOG.with(|w| w.disarm());
@@ -770,6 +1058,32 @@ fn dynamic_import_cb<'s>(
         }
     }
     Some(promise)
+}
+
+extern "C" fn promise_reject_cb(msg: v8::PromiseRejectMessage) {
+    v8::callback_scope!(unsafe scope, &msg);
+    let Some(st) = scope.get_current_context().get_slot::<State>() else { return };
+    let hash = msg.get_promise().get_identity_hash().get();
+    match msg.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
+            let text = match msg.get_value() {
+                Some(v) => {
+                    let mut t = v.to_rust_string_lossy(scope);
+                    if let Ok(o) = v8::Local::<v8::Object>::try_from(v) {
+                        let key = v8::String::new(scope, "stack").unwrap();
+                        if let Some(stack) = o.get(scope, key.into()).filter(|s| s.is_string()) {
+                            t = stack.to_rust_string_lossy(scope).lines().take(5).collect::<Vec<_>>().join("\n    ");
+                        }
+                    }
+                    t
+                }
+                None => "undefined".into(),
+            };
+            st.rejections.borrow_mut().push((hash, format!("Uncaught (in promise) {text}")));
+        }
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => st.rejections.borrow_mut().retain(|(h, _)| *h != hash),
+        _ => {}
+    }
 }
 
 extern "C" fn import_meta_cb(context: v8::Local<v8::Context>, module: v8::Local<v8::Module>, meta: v8::Local<v8::Object>) {
@@ -994,6 +1308,19 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             };
             let elems: Vec<v8::Local<v8::Value>> = v.iter().map(|&n| v8::Number::new(s, n).into()).collect();
             rv.set(v8::Array::new_with_elements(s, &elems).into());
+        },
+        "frameWindow" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // iframe.contentWindow: the frame realm's global (null before it loads).
+            let st = state(s);
+            let Some(id) = arg_id(s, &a, 0) else { return rv.set(v8::null(s).into()) };
+            let ctx = st.frame_contexts.borrow().get(&id.as_u64()).cloned();
+            match ctx {
+                Some(c) => {
+                    let c = v8::Local::new(s, &c);
+                    rv.set(c.global(s).into());
+                }
+                None => rv.set(v8::null(s).into()),
+            }
         },
         // ---- embedder channel ----
         "hostEvent" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {

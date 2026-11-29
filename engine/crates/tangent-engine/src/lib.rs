@@ -248,6 +248,8 @@ impl Page {
             base_url: base_url.map(str::to_owned),
             // Needed for innerHTML from script.
             html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+            // Frames are loaded by the script host (so they get script); see tangent-js frames.rs.
+            external_iframe_loading: cfg!(feature = "js"),
             ..Default::default()
         };
         let doc = Rc::new(RefCell::new(HtmlDocument::from_html(html, config)));
@@ -549,6 +551,10 @@ impl Page {
 
     #[cfg(feature = "js")]
     fn after_script(&mut self) {
+        #[cfg(feature = "js")]
+        if let Some(h) = self.script.as_mut() {
+            h.pump_frames();
+        }
         if self.pump_script_net() {
             // A completed module/script may unblock the document script queue.
             #[cfg(feature = "js")]
@@ -624,13 +630,27 @@ impl Page {
     /// `DOMContentLoaded`/`load` fire after the last one.
     #[cfg(feature = "js")]
     fn start_scripts(&mut self) {
-        let has_scripts = self.doc.borrow().query_selector("script").ok().flatten().is_some();
+        // Frames need the script host too (it loads them), even on pages without scripts.
+        let has_scripts = self.doc.borrow().query_selector("script, iframe").ok().flatten().is_some();
         if !has_scripts {
             return;
         }
         let url = self.doc.borrow().base_url().to_string();
         let mut host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
         host.set_page_context(&self.page_context.0, &self.page_context.1);
+        let (net, viewport) = (self.net.clone(), self.viewport);
+        host.set_frame_factory(std::rc::Rc::new(move |html: &str, url: &str| {
+            let config = DocumentConfig {
+                net_provider: net.clone(),
+                // Provisional: the parent's layout sizes the frame's viewport on its next resolve.
+                viewport: Some(blitz_viewport(viewport)),
+                base_url: Some(url.to_owned()),
+                html_parser_provider: Some(std::sync::Arc::new(blitz_html::HtmlProvider)),
+                external_iframe_loading: true,
+                ..Default::default()
+            };
+            HtmlDocument::from_html(html, config)
+        }));
         let doc_id = self.doc.borrow().id();
         for (node, s) in host.document_scripts() {
             let slot = match s {

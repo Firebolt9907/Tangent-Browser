@@ -276,6 +276,10 @@ pub struct BaseDocument {
     /// How deeply this document is nested within other documents
     /// (0 for a root document). Used to limit `<iframe>` nesting depth.
     pub(crate) subdocument_depth: usize,
+    /// Tangent patch: see `DocumentConfig::external_iframe_loading`.
+    pub external_iframe_loading: bool,
+    /// Tangent patch: iframes waiting for the embedder to load them.
+    pub pending_iframe_loads: Vec<NodeId>,
 
     // Events
     pub(crate) tx: Sender<DocumentEvent>,
@@ -543,6 +547,8 @@ impl BaseDocument {
             style_threading: config.style_threading,
             incremental_layout: config.incremental.unwrap_or(true),
             subdocument_depth: config.subdocument_depth,
+            external_iframe_loading: config.external_iframe_loading,
+            pending_iframe_loads: Vec::new(),
             devtool_settings: DevtoolSettings::default(),
             url: base_url,
             nodes_to_stylesheet: BTreeMap::new(),

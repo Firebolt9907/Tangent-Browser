@@ -67,12 +67,19 @@ pub(crate) enum NetKind {
     ClassicScript(NodeId, String),
     /// The source of an ES module (keyed by absolute URL).
     Module(String),
+    /// The HTML of an `<iframe>` (element id in this document, URL).
+    Frame(NodeId, String),
+    /// An external classic script of a frame document's own script pipeline.
+    DocScript,
 }
+
+/// Request ids are unique across all documents of the thread (a parent routes its frames'
+/// completions by id).
+static NEXT_NET_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Default)]
 pub(crate) struct Net {
     pub queue: Vec<NetRequest>,
-    next_id: u32,
     pub kinds: HashMap<u32, NetKind>,
 }
 
@@ -86,17 +93,17 @@ impl Net {
     }
 
     pub fn request_with_credentials(&mut self, method: &str, url: &str, headers: Vec<(String, String)>, body: Vec<u8>, kind: NetKind, credentials: Option<&str>) -> u32 {
-        self.next_id += 1;
-        let id = self.next_id;
+        let id = NEXT_NET_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let (mode, destination) = match &kind {
             NetKind::Fetch => ("cors", "fetch"),
-            NetKind::ClassicScript(..) => ("no-cors", "script"),
+            NetKind::ClassicScript(..) | NetKind::DocScript => ("no-cors", "script"),
             NetKind::Module(_) => ("cors", "module"),
+            NetKind::Frame(..) => ("navigate", "iframe"),
         };
         let headers = headers.into_iter().filter(|(k, _)| !is_forbidden_request_header(k)).collect();
         let credentials = match credentials {
             Some(c @ ("omit" | "same-origin" | "include")) => c.to_owned(),
-            _ if destination == "script" => "include".to_owned(), // classic scripts: no-cors, credentialed
+            _ if destination == "script" || destination == "iframe" => "include".to_owned(), // no-cors / navigations: credentialed
             _ => "same-origin".to_owned(),
         };
         self.queue.push(NetRequest { id, method: method.to_ascii_uppercase(), url: url.to_owned(), headers, body, mode, destination, credentials });

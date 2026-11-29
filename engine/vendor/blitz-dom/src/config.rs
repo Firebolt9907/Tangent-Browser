@@ -71,6 +71,9 @@ pub struct DocumentConfig {
     /// Devtools provider notified of DOM mutations (e.g. by a remote inspector)
     #[cfg(feature = "devtools")]
     pub devtools_provider: Option<Arc<dyn DevtoolsProvider>>,
+    /// Tangent patch: the embedder loads `<iframe>`s itself (so frames get script). Iframes that
+    /// need loading are queued in `BaseDocument::pending_iframe_loads` instead of being fetched.
+    pub external_iframe_loading: bool,
 }
 
 impl Default for DocumentConfig {
@@ -89,6 +92,7 @@ impl Default for DocumentConfig {
             incremental: None,
             abort_signal: None,
             subdocument_depth: 0,
+            external_iframe_loading: false,
             #[cfg(feature = "devtools")]
             devtools_provider: None,
         }

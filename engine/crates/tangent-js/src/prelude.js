@@ -30,12 +30,18 @@
     if (!(node instanceof Node)) throw new TypeError('parameter is not of type Node');
     return node[ID];
   };
-  // NodeList / HTMLCollection: an array (indexing, length, iteration, forEach) plus item().
-  const listItem = function (i) { return this[i] ?? null; };
+  // NodeList / HTMLCollection: real classes (pages patch NodeList.prototype) over frozen arrays,
+  // so indexing, length, iteration and the Array methods all work.
+  class NodeList extends Array {
+    item(i) { return this[i] ?? null; }
+    static get [Symbol.species]() { return Array; } // map/filter return plain arrays
+  }
+  class HTMLCollection extends NodeList {
+    namedItem(n) { return this.find((e) => e.id === n || e.getAttribute?.('name') === n) ?? null; }
+  }
   const toList = (ids) => {
     const a = ids.map(wrap).filter(Boolean);
-    Object.defineProperty(a, 'item', { value: listItem });
-    Object.defineProperty(a, 'namedItem', { value: (n) => a.find((e) => e.id === n || e.getAttribute?.('name') === n) ?? null });
+    Object.setPrototypeOf(a, HTMLCollection.prototype);
     return Object.freeze(a);
   };
 
@@ -130,6 +136,13 @@
         // `new MyElement()` / an upgrade: custom element constructors call super() with no key.
         id = customElementConstructing(new.target);
         if (id === -1) throw new TypeError('Illegal constructor');
+        const existing = wrappers.get(id);
+        if (existing) {
+          // Upgrade: keep the element's identity (references taken before the upgrade stay
+          // valid) — the derived constructor's `this` becomes this existing object.
+          Object.setPrototypeOf(existing, new.target.prototype);
+          return existing;
+        }
         wrappers.set(id, this);
       }
       Object.defineProperty(this, ID, { value: id });
@@ -274,6 +287,7 @@
       tg.setHTML(this[ID], String(v));
       // Scripts created by innerHTML never run (HTML spec); custom elements inside are upgraded.
       for (const s of this.querySelectorAll('script')) startedScripts.add(s);
+      upgradeDefined(this);
       subtreeConnected(this);
       mutationRecord('childList', this);
     }
@@ -487,18 +501,54 @@
   }).join(' ');
   const console = {};
   for (const level of ['log', 'info', 'warn', 'error', 'debug']) console[level] = (...a) => tg.log(level, fmt(a));
+  console.trace = (...a) => tg.log('info', fmt(a) + '\n' + (new Error().stack || '').split('\n').slice(2).join('\n'));
+  console.assert = (cond, ...a) => { if (!cond) tg.log('error', 'Assertion failed' + (a.length ? ': ' + fmt(a) : '')); };
+  console.dir = console.dirxml = console.table = (...a) => tg.log('log', fmt(a));
+  console.group = console.groupCollapsed = (...a) => { if (a.length) tg.log('log', fmt(a)); };
+  console.groupEnd = console.clear = () => {};
+  const consoleCounts = new Map(), consoleTimers = new Map();
+  console.count = (label = 'default') => { const n = (consoleCounts.get(label) || 0) + 1; consoleCounts.set(label, n); tg.log('log', `${label}: ${n}`); };
+  console.countReset = (label = 'default') => { consoleCounts.delete(label); };
+  console.time = (label = 'default') => { consoleTimers.set(label, tg.now()); };
+  console.timeLog = (label = 'default', ...a) => { const t = consoleTimers.get(label); if (t !== undefined) tg.log('log', `${label}: ${(tg.now() - t).toFixed(3)} ms ${fmt(a)}`); };
+  console.timeEnd = (label = 'default') => { console.timeLog(label); consoleTimers.delete(label); };
 
   let urlOverride = null; // history.pushState/replaceState (same-origin only)
   const pageUrl = () => urlOverride ?? tg.url();
+  // location: fragment-only changes are same-document (URL updated, `hashchange` fired); any
+  // other change asks the browser process to navigate (it applies its URL policy).
+  function navigateTo(target, replace = false) {
+    const next = new URL(String(target), pageUrl());
+    const cur = new URL(pageUrl());
+    const sameDoc = next.href.split('#')[0] === cur.href.split('#')[0] && next.hash !== '';
+    if (sameDoc) {
+      if (next.href === cur.href) return;
+      const oldURL = cur.href;
+      urlOverride = next.href;
+      tg.hostEvent('url', next.href);
+      addTimer(() => {
+        const ev = new Event('hashchange');
+        ev.oldURL = oldURL; ev.newURL = next.href;
+        dispatch(global, ev);
+      }, 0, [], false);
+      return;
+    }
+    tg.hostEvent(replace ? 'navigate-replace' : 'navigate', next.href);
+  }
+  const urlPart = (k) => new URL(pageUrl())[k];
+  const withPart = (k, v) => { const u = new URL(pageUrl()); u[k] = v; return u.href; };
   const location = Object.freeze({
-    get href() { return pageUrl(); },
-    get protocol() { return new URL(pageUrl()).protocol; },
-    get host() { return new URL(pageUrl()).host; },
-    get hostname() { return new URL(pageUrl()).hostname; },
-    get pathname() { return new URL(pageUrl()).pathname; },
-    get search() { return new URL(pageUrl()).search; },
-    get hash() { return new URL(pageUrl()).hash; },
-    get origin() { return new URL(pageUrl()).origin; },
+    get href() { return pageUrl(); }, set href(v) { navigateTo(v); },
+    get protocol() { return urlPart('protocol'); }, set protocol(v) { navigateTo(withPart('protocol', v)); },
+    get host() { return urlPart('host'); }, set host(v) { navigateTo(withPart('host', v)); },
+    get hostname() { return urlPart('hostname'); }, set hostname(v) { navigateTo(withPart('hostname', v)); },
+    get port() { return urlPart('port'); }, set port(v) { navigateTo(withPart('port', v)); },
+    get pathname() { return urlPart('pathname'); }, set pathname(v) { navigateTo(withPart('pathname', v)); },
+    get search() { return urlPart('search'); }, set search(v) { navigateTo(withPart('search', v)); },
+    get hash() { return urlPart('hash'); }, set hash(v) { const h = String(v); navigateTo(withPart('hash', h.startsWith('#') ? h : '#' + h)); },
+    get origin() { return urlPart('origin'); },
+    assign(u) { navigateTo(u); }, replace(u) { navigateTo(u, true); }, reload() { tg.hostEvent('navigate-replace', pageUrl()); },
+    get ancestorOrigins() { return []; },
     toString() { return pageUrl(); },
   });
 
@@ -716,7 +766,7 @@
     cancelAnimationFrame: (id) => { timers.delete(id); },
     alert: (m) => tg.log('info', 'alert: ' + String(m)),
     URL, URLSearchParams,
-    Node, Element, Text, Comment, CharacterData, Document, HTMLDocument: Document,
+    Node, NodeList, HTMLCollection, Element, Text, Comment, CharacterData, Document, HTMLDocument: Document,
     DocumentFragment, EventTarget, Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, DOMException, DOMTokenList,
   };
   // Copy descriptors, not values: getters (innerWidth, devicePixelRatio, …) must stay live.

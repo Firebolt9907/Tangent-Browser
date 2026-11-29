@@ -1503,6 +1503,12 @@ impl<'doc> DocumentMutator<'doc> {
     }
 
     fn load_iframe(&mut self, target_id: NodeId) {
+        if self.doc.external_iframe_loading {
+            if !self.doc.pending_iframe_loads.contains(&target_id) {
+                self.doc.pending_iframe_loads.push(target_id);
+            }
+            return;
+        }
         if self.doc.subdocument_depth >= crate::iframe::MAX_SUBDOCUMENT_DEPTH {
             #[cfg(feature = "tracing")]
             tracing::warn!(

@@ -56,12 +56,12 @@ fn main() {
             p.deliver_script_response(id, r);
         }
         match p.next_timer_ms() {
-            Some(ms) if ms <= 100.0 => { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); p.run_timers(); }
+            Some(ms) if ms <= 5000.0 => { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); p.run_timers(); }
             _ => {}
         }
         p.render(&mut buf, (w * 4) as usize); // style resolution discovers more resources
         pending = p.take_resource_requests();
-        if pending.is_empty() && p.next_timer_ms().is_none_or(|ms| ms > 100.0) {
+        if pending.is_empty() && p.next_timer_ms().is_none_or(|ms| ms > 5000.0) {
             let more = p.take_script_requests();
             if more.is_empty() { break; }
             // put them back through the loop: answer now
@@ -82,6 +82,9 @@ fn main() {
     let t = Instant::now();
     let st = p.render(&mut buf, (w * 4) as usize);
     eprintln!("second frame: {} ms ({:?}); height {}", t.elapsed().as_millis(), st.map(|s| (s.resolve_us, s.paint_us)), p.content_height());
+    if let Ok(expr) = env::var("TANGENT_EVAL") {
+        eprintln!("eval: {:?}", p.eval(&expr));
+    }
     if let Ok(sel) = env::var("TANGENT_CHAIN") {
         for l in p.debug_chain(&sel) { eprintln!("chain {l}"); }
     }

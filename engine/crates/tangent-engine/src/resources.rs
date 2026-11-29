@@ -75,8 +75,16 @@ pub(crate) struct HostNetProvider(pub(crate) Arc<HostNetState>);
 
 impl NetProvider for HostNetProvider {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
-        let id = self.0.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let url = request.url.to_string();
+        // data: URLs carry their bytes inline: never sent to the broker (which refuses them).
+        if url.starts_with("data:") {
+            match decode_data_url(&url) {
+                Some(bytes) => handler.bytes(url, Bytes::from(bytes)),
+                None => handler.error(url, "Malformed data: URL".into()),
+            }
+            return;
+        }
+        let id = self.0.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         self.0.pending.lock().unwrap().insert(id, (url.clone(), handler));
         self.0.queued.lock().unwrap().push((id, url));
     }

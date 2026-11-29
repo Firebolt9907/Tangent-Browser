@@ -136,3 +136,19 @@ fn host_fetch_failures_reach_the_console() {
     let c = p.take_console();
     assert!(c.iter().any(|(_, t)| t.contains("a.png") && t.contains("404")), "{c:?}");
 }
+
+/// SVG images (logos, icons — news.ycombinator.com's "Y", Wikipedia's wordmark) via usvg.
+#[test]
+fn svg_images_render() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10">
+        <rect width="10" height="10" fill="#00ff00"/></svg>"##.to_vec();
+    let mut p = Page::load_html_with(
+        r#"<html><body style="margin:0;background:#fff"><img src="g.svg" style="display:block;width:60px;height:30px"></body></html>"#,
+        Some("https://assets.test/"),
+        ViewportSize::new(W, 100, 1.0),
+        Some(loader(vec![("g.svg", svg)])),
+    );
+    let buf = p.render_to_vec();
+    assert_eq!(px(&buf, 30, 15), [0, 255, 0], "SVG painted at its CSS size");
+    assert_eq!(px(&buf, 80, 15), [255, 255, 255], "and only there");
+}

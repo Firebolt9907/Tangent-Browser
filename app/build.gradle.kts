@@ -439,6 +439,7 @@ val buildTangentEngine by tasks.registering {
     // output and the APK silently ships without the engine (seen: x86_64 output in an arm64 build).
     inputs.property("abis", abis)
     inputs.dir(File(engineDir, "crates")).withPropertyName("engineSources")
+    inputs.dir(File(engineDir, "vendor")).withPropertyName("engineVendoredCrates") // patched Stylo/Blitz
     inputs.file(File(engineDir, "Cargo.toml")).withPropertyName("engineWorkspace")
     inputs.file(File(engineDir, "Cargo.lock")).optional()
     outputs.dir(outDir)

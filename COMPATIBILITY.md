@@ -21,7 +21,7 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Nested scroll containers (`overflow: scroll`) | no | Blitz supports it; not wired to touch input yet. |
 | Link activation (tap → `<a href>` → navigation) | tested | Resolved against the base URL; navigation policy is the host's. |
 | Forms, focus, text input, IME | no | |
-| Images: `<img>` PNG / JPEG / GIF / WebP, intrinsic + CSS sizing | tested | Via the host `ResourceLoader` (Android: packaged assets through `AAssetManager`). CPU decode at full size — hardware decode + downsampling to display size is ROADMAP M4. SVG images not enabled. |
+| Images: `<img>` PNG / JPEG / GIF / WebP, intrinsic + CSS sizing | tested | Via the host `ResourceLoader` (Android: packaged assets through `AAssetManager`). CPU decode at full size — hardware decode + downsampling to display size is ROADMAP M4. SVG images (`<img src=*.svg>`) tested, via usvg (Blitz `svg` feature). |
 | CSS `background-image: url(…)` | tested | |
 | `<link rel=stylesheet>` (and images it references) | tested | Bounded re-resolve while referenced resources keep arriving. `@import` / `@font-face` untested. |
 | Missing subresources | tested | Reported to the page console, never silently faked. |

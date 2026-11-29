@@ -7,7 +7,7 @@ license-file.workspace = true
 [dependencies]
 blitz-dom = { workspace = true, features = ["system-fonts"] }
 blitz-html.workspace = true
-blitz-paint.workspace = true
+blitz-paint = { workspace = true, features = ["svg"] }
 blitz-traits.workspace = true
 anyrender.workspace = true
 anyrender_vello_cpu.workspace = true

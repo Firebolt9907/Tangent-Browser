@@ -13,7 +13,8 @@ SDK="$ANDROID_HOME"; A="$SDK/platform-tools/adb"
 IMG="system-images;android-35;aosp_atd;x86_64"   # ATD: Google's slim headless test image
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
-yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMG" >/dev/null
+# `yes` dies of SIGPIPE once sdkmanager exits; under pipefail that would abort the script.
+(yes || true) | "$SDK/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$IMG" >/dev/null
 if [ ! -d ~/.android/avd/tangent_atd.avd ]; then
   echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n tangent_atd -k "$IMG" -d pixel_6 --force
   printf 'hw.ramSize=4096\ndisk.dataPartition.size=6G\nhw.cpu.ncore=4\n' >> ~/.android/avd/tangent_atd.avd/config.ini

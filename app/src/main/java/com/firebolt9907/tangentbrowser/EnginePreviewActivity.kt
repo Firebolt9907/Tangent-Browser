@@ -153,7 +153,8 @@ class EnginePreviewActivity : ComponentActivity() {
         })
         page = p
         pageView = v
-        p.load(intent?.dataString?.takeIf { it.startsWith(TangentUrlPolicy.ASSET_PREFIX) } ?: START_URL)
+        // Asset test pages, or a web URL forwarded by MainActivity; anything else gets the start page.
+        p.load(intent?.dataString?.takeIf { it.startsWith(TangentUrlPolicy.ASSET_PREFIX) || TangentUrlPolicy.isFetchable(it) } ?: START_URL)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {

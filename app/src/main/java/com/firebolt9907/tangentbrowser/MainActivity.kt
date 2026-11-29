@@ -30,7 +30,11 @@ class MainActivity : TangentBrowserActivity() {
         ) return false
         // Falls back to Gecko when this build has no libtangent_engine.so (EngineChoice contract).
         if (!com.firebolt9907.tangentbrowser.engine.tangent.TangentEngineAvailability.isAvailable(this)) return false
-        startActivity(Intent(this, EnginePreviewActivity::class.java))
+        // Forward a web URL the browser was opened with (e.g. a home-screen shortcut or a test
+        // harness) so it opens in the engine instead of being dropped.
+        val forward = Intent(this, EnginePreviewActivity::class.java)
+        intent?.data?.takeIf { it.scheme == "http" || it.scheme == "https" }?.let { forward.data = it }
+        startActivity(forward)
         finish()
         return true
     }

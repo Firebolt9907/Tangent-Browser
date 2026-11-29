@@ -16,7 +16,8 @@ for so in "$@"; do
     *) echo "skip $so (unknown ABI)"; continue ;;
   esac
   S="$B/sysroot/usr/lib/$triple/$API"
-  provided=$(for l in libc libm libdl liblog libandroid; do "$B/bin/llvm-nm" -D --defined-only "$S/$l.so"; done | awk '{print $NF}' | sed 's/@.*//' | sort -u)
+  # __tls_get_addr (x86 TLS) is exported by the dynamic linker itself, not by a sysroot stub.
+  provided=$({ for l in libc libm libdl liblog libandroid; do "$B/bin/llvm-nm" -D --defined-only "$S/$l.so"; done; echo "T __tls_get_addr"; } | awk '{print $NF}' | sed 's/@.*//' | sort -u)
   # Strong undefined symbols only ("U"); weak ones ("w"/"v") may legitimately stay unresolved.
   missing=$(comm -23 <("$B/bin/llvm-nm" -D --undefined-only "$so" | awk '$1=="U"{print $2}' | sed 's/@.*//' | sort -u) <(echo "$provided"))
   if [ -n "$missing" ]; then

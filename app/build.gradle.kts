@@ -493,6 +493,8 @@ val buildTangentEngine by tasks.registering {
                 }
                 logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
             }
+        } catch (e: GradleException) {
+            throw e // a real defect in the built library: fail loudly, never ship a silent no-engine APK
         } catch (e: Exception) {
             logger.warn("[tangent-engine] skipped (${e.message}). Install Rust + `cargo install cargo-ndk` to build it.")
         }

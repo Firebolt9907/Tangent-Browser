@@ -132,7 +132,10 @@ internal class TangentPageView(
         frameW = w; frameH = h
         val density = resources.displayMetrics.density
         // Binder dups the fd for the renderer; we keep ours for reading.
-        renderer.call { it.attachFrameBuffer(p.pageId, shm, w, h, density) }
+        // The call may be queued until the renderer connects; by then a resize can have replaced
+        // (and closed) this buffer, and parcelling a closed SharedMemory throws. Send only the
+        // buffer that is still current.
+        renderer.call { if (frame === shm) it.attachFrameBuffer(p.pageId, shm, w, h, density) }
     }
 
     private fun releaseFrameBuffer(p: TangentEnginePage) {

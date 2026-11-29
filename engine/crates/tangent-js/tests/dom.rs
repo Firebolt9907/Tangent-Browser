@@ -246,3 +246,18 @@ fn promise_callbacks_run_after_a_script() {
     eval(&mut h, "window.x = 0; Promise.resolve().then(() => { window.x = 1 }); queueMicrotask && 0");
     assert_eq!(eval(&mut h, "String(window.x)"), "1");
 }
+
+#[test]
+fn url_is_mutable_and_search_params_are_linked() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    assert_eq!(eval(&mut h, "const u = new URL('https://a.test/x?q=1#h'); u.pathname = '/y z'; u.searchParams.set('q', '2'); u.searchParams.append('r', 'a b'); u.hash = ''; u.href"),
+        "https://a.test/y%20z?q=2&r=a+b");
+    assert_eq!(eval(&mut h, "const v = new URL('https://a.test/'); v.search = '?k=v'; v.searchParams.get('k') + ',' + [...v.searchParams.keys()].join() + ',' + URL.canParse('nope')"), "v,k,false");
+}
+
+#[test]
+fn css_supports_uses_the_real_parser() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    assert_eq!(eval(&mut h, "[CSS.supports('display', 'grid'), CSS.supports('display', 'nonsense'), CSS.supports('(display: flex) and (gap: 1px)'), CSS.supports('not (color: banana)'), CSS.supports('selector(:has(a))')].join()"),
+        "true,false,true,true,true");
+}

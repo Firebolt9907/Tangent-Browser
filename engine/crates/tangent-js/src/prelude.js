@@ -495,23 +495,64 @@
     get(k) { const e = this._p.find(([a]) => a === k); return e ? e[1] : null; }
     getAll(k) { return this._p.filter(([a]) => a === k).map(([, v]) => v); }
     has(k) { return this._p.some(([a]) => a === k); }
-    set(k, v) { this.delete(k); this._p.push([String(k), String(v)]); }
-    append(k, v) { this._p.push([String(k), String(v)]); }
-    delete(k) { this._p = this._p.filter(([a]) => a !== k); }
+    set(k, v) { this.delete(k); this._p.push([String(k), String(v)]);  this._owner?._paramsChanged(); }
+    append(k, v) { this._p.push([String(k), String(v)]);  this._owner?._paramsChanged(); }
+    delete(k) { this._p = this._p.filter(([a]) => a !== k);  this._owner?._paramsChanged(); }
     forEach(cb) { for (const [k, v] of this._p) cb(v, k, this); }
     entries() { return this._p.map((e) => e.slice())[Symbol.iterator](); }
+    keys() { return this._p.map(([k]) => k)[Symbol.iterator](); }
+    values() { return this._p.map(([, v]) => v)[Symbol.iterator](); }
+    sort() { this._p.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));  this._owner?._paramsChanged(); }
+    get size() { return this._p.length; }
     [Symbol.iterator]() { return this.entries(); }
-    toString() { return this._p.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&'); }
-  }
-  class URL {
-    constructor(url, base) {
-      const parts = tg.urlParse(String(url), base === undefined ? null : String(base));
-      URL_FIELDS.forEach((f, i) => Object.defineProperty(this, f, { value: parts[i], enumerable: true }));
-      Object.defineProperty(this, 'searchParams', { value: new URLSearchParams(parts[8]) });
+    toString() {
+      // application/x-www-form-urlencoded serializer: space -> '+', and !'()~ percent-encoded.
+      const enc = (x) => encodeURIComponent(x).replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '+');
+      return this._p.map(([k, v]) => enc(k) + '=' + enc(v)).join('&');
     }
+  }
+  // Mutable URL: setters go through the native WHATWG setters; searchParams stays linked.
+  class URL {
+    #parts;
+    #params;
+    constructor(url, base) {
+      this.#parts = tg.urlParse(String(url), base === undefined ? null : String(base));
+      this.#params = new URLSearchParams(this.#parts[8]);
+      this.#params._owner = this;
+    }
+    #set(field, value) {
+      this.#parts = tg.urlSet(this.#parts[0], field, String(value));
+      if (field !== 'hash') { this.#params._p = new URLSearchParams(this.#parts[8])._p; }
+    }
+    get href() { return this.#parts[0]; }
+    set href(v) { this.#set('href', v); }
+    get protocol() { return this.#parts[1]; }
+    set protocol(v) { this.#set('protocol', v); }
+    get username() { return this.#parts[2]; }
+    set username(v) { this.#set('username', v); }
+    get password() { return this.#parts[3]; }
+    set password(v) { this.#set('password', v); }
+    get host() { return this.#parts[4]; }
+    set host(v) { this.#set('host', v); }
+    get hostname() { return this.#parts[5]; }
+    set hostname(v) { this.#set('hostname', v); }
+    get port() { return this.#parts[6]; }
+    set port(v) { this.#set('port', v); }
+    get pathname() { return this.#parts[7]; }
+    set pathname(v) { this.#set('pathname', v); }
+    get search() { return this.#parts[8]; }
+    set search(v) { this.#set('search', v); }
+    get hash() { return this.#parts[9]; }
+    set hash(v) { this.#set('hash', v); }
+    get origin() { return this.#parts[10]; }
+    get searchParams() { return this.#params; }
+    _paramsChanged() { const q = this.#params.toString(); this.#set('search', q); }
     toString() { return this.href; }
     toJSON() { return this.href; }
+    static canParse(url, base) { try { new URL(url, base); return true; } catch { return false; } }
+    static parse(url, base) { try { return new URL(url, base); } catch { return null; } }
   }
+
 
   // ---- viewport + media queries ----
   // A phone: touch only (no hover, coarse pointer), standalone browser display mode.
@@ -588,7 +629,32 @@
     removeListener(fn) { this.removeEventListener('change', fn); }
   }
 
-  const CSS = { escape: (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c) };
+  // CSS.supports(property, value) / CSS.supports(conditionText), answered by Stylo's parser.
+  function cssSupportsCondition(text) {
+    let t = String(text).trim();
+    const split = (op) => { // top-level " and " / " or " (outside parentheses)
+      let depth = 0;
+      for (let i = 0; i < t.length; i++) {
+        const c = t[i];
+        if (c === '(') depth++; else if (c === ')') depth--;
+        else if (depth === 0 && t.startsWith(` ${op} `, i)) return [t.slice(0, i), t.slice(i + op.length + 2)];
+      }
+      return null;
+    };
+    let parts;
+    if ((parts = split('or'))) return cssSupportsCondition(parts[0]) || cssSupportsCondition(parts[1]);
+    if ((parts = split('and'))) return cssSupportsCondition(parts[0]) && cssSupportsCondition(parts[1]);
+    if (/^not\s/i.test(t)) return !cssSupportsCondition(t.replace(/^not\s+/i, ''));
+    const sel = /^selector\((.*)\)$/is.exec(t);
+    if (sel) { try { tg.query(-1, sel[1]); return true; } catch { return false; } }
+    if (t.startsWith('(') && t.endsWith(')')) t = t.slice(1, -1).trim();
+    if (t.startsWith('(')) return cssSupportsCondition(t);
+    return t.includes(':') && tg.cssSupports(t);
+  }
+  const CSS = {
+    escape: (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c),
+    supports: (a, b) => (b === undefined ? cssSupportsCondition(a) : tg.cssSupports(`${a}: ${b}`)),
+  };
   /*@WEB_APIS@*/
   Object.setPrototypeOf(global, EventTarget.prototype);
   const defs = {

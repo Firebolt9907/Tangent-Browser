@@ -2450,6 +2450,7 @@ dependencies = [
  "blitz-dom",
  "blitz-html",
  "blitz-traits",
+ "stylo",
  "url",
  "v8",
 ]

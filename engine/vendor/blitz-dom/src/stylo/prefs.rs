@@ -12,6 +12,8 @@ pub(crate) fn init_stylo_prefs() {
         // Tangent patch: container queries (answered from the previous layout; see
         // engine/DECISIONS.md D10 and BaseDocument::invalidate_stale_container_queries).
         style_config::set_pref!("layout.css.container-queries.enabled", true);
+        // Tangent patch: `:has()` (Blitz's mutator already tracks relative-selector invalidation).
+        style_config::set_pref!("layout.css.has-selector.enabled", true);
         style_config::set_pref!("layout.css.basic-shape-shape.enabled", true);
         style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
         style_config::set_pref!("layout.css.progress-function.enabled", true);

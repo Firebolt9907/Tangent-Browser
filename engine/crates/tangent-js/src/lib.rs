@@ -832,6 +832,20 @@ fn ret_ids(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue, ids: &[No
     rv.set(v8::Array::new_with_elements(scope, &elems).into());
 }
 
+/// [href, protocol, username, password, host, hostname, port, pathname, search, hash, origin]
+fn ret_url_parts(scope: &mut v8::PinScope<'_, '_>, rv: &mut v8::ReturnValue, u: &url::Url) {
+    let parts = [
+        u.as_str().to_owned(), format!("{}:", u.scheme()), u.username().to_owned(),
+        u.password().unwrap_or("").to_owned(),
+        match (u.host_str(), u.port()) { (Some(h), Some(p)) => format!("{h}:{p}"), (Some(h), None) => h.to_owned(), _ => String::new() },
+        u.host_str().unwrap_or("").to_owned(), u.port().map(|p| p.to_string()).unwrap_or_default(),
+        u.path().to_owned(), u.query().filter(|q| !q.is_empty()).map(|q| format!("?{q}")).unwrap_or_default(),
+        u.fragment().filter(|f| !f.is_empty()).map(|f| format!("#{f}")).unwrap_or_default(), u.origin().ascii_serialization(),
+    ];
+    let elems: Vec<v8::Local<v8::Value>> = parts.iter().map(|p| v8::String::new(scope, p).unwrap().into()).collect();
+    rv.set(v8::Array::new_with_elements(scope, &elems).into());
+}
+
 fn throw(scope: &mut v8::PinScope<'_, '_>, msg: &str) {
     let m = v8::String::new(scope, msg).unwrap();
     let e = v8::Exception::error(scope, m);
@@ -1029,6 +1043,33 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let st = state(s);
             let ns = arg_id(s, &a, 0).and_then(|id| Some(st.doc.borrow().get_node(id)?.element_data()?.name.ns.to_string()));
             ret_str(s, &mut rv, &ns.unwrap_or_default());
+        },
+        "cssSupports" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // CSS.supports: a declaration is supported iff Stylo (the engine's CSS parser) keeps it.
+            let decl = arg_str(s, &a, 0);
+            let url = url::Url::parse("about:blank").unwrap();
+            let block = style::properties::parse_style_attribute(
+                &decl,
+                &style::stylesheets::UrlExtraData::from(url),
+                None,
+                style::context::QuirksMode::NoQuirks,
+                style::stylesheets::CssRuleType::Style,
+            );
+            rv.set(v8::Boolean::new(s, block.len() > 0).into());
+        },
+        "hit" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // elementFromPoint: viewport CSS px -> the topmost non-anonymous element, or -1.
+            let st = state(s);
+            let (x, y) = (a.get(0).number_value(s).unwrap_or(0.0), a.get(1).number_value(s).unwrap_or(0.0));
+            let id = {
+                let mut doc = st.doc.borrow_mut();
+                doc.resolve(0.0);
+                let sc = doc.viewport_scroll();
+                doc.hit((x + sc.x) as f32, (y + sc.y) as f32)
+                    .map(|h| doc.nearest_non_anonymous_ancestor(h.node_id).unwrap_or(h.node_id))
+                    .filter(|&id| doc.get_node(id).is_some_and(|n| n.is_element()))
+            };
+            rv.set(v8::Number::new(s, id.map_or(-1.0, id_js)).into());
         },
         "viewportScroll" => |s: &mut v8::PinScope, _a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
             let st = state(s);
@@ -1259,20 +1300,32 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
                 None => url::Url::parse(&input),
             };
             match parsed {
-                Ok(u) => {
-                    let parts = [
-                        u.as_str().to_owned(), format!("{}:", u.scheme()), u.username().to_owned(),
-                        u.password().unwrap_or("").to_owned(),
-                        match (u.host_str(), u.port()) { (Some(h), Some(p)) => format!("{h}:{p}"), (Some(h), None) => h.to_owned(), _ => String::new() },
-                        u.host_str().unwrap_or("").to_owned(), u.port().map(|p| p.to_string()).unwrap_or_default(),
-                        u.path().to_owned(), u.query().map(|q| format!("?{q}")).unwrap_or_default(),
-                        u.fragment().map(|f| format!("#{f}")).unwrap_or_default(), u.origin().ascii_serialization(),
-                    ];
-                    let elems: Vec<v8::Local<v8::Value>> = parts.iter().map(|p| v8::String::new(s, p).unwrap().into()).collect();
-                    rv.set(v8::Array::new_with_elements(s, &elems).into());
-                }
+                Ok(u) => ret_url_parts(s, &mut rv, &u),
                 Err(e) => throw_type(s, &format!("Failed to construct 'URL': Invalid URL ({e})")),
             }
+        },
+        "urlSet" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // (href, field, value) -> parts after a WHATWG URL setter. Invalid values are ignored,
+            // as the URL standard specifies for setters (only `href` throws).
+            let (href, field, value) = (arg_str(s, &a, 0), arg_str(s, &a, 1), arg_str(s, &a, 2));
+            let Ok(mut u) = url::Url::parse(&href) else { return throw_type(s, "Invalid URL") };
+            match field.as_str() {
+                "href" => match url::Url::parse(&value) {
+                    Ok(n) => u = n,
+                    Err(e) => return throw_type(s, &format!("Failed to set 'href' on 'URL': Invalid URL ({e})")),
+                },
+                "protocol" => { let _ = u.set_scheme(value.trim_end_matches(':')); }
+                "username" => { let _ = u.set_username(&value); }
+                "password" => { let _ = u.set_password(Some(&value).filter(|v| !v.is_empty()).map(|v| v.as_str())); }
+                "host" => { let _ = u.set_host(Some(&value)); }
+                "hostname" => { let port = u.port(); if u.set_host(Some(&value)).is_ok() { let _ = u.set_port(port); } }
+                "port" => { let _ = u.set_port(if value.is_empty() { None } else { value.parse().ok() }); }
+                "pathname" => u.set_path(&value),
+                "search" => { let q = value.trim_start_matches('?'); u.set_query(if q.is_empty() { None } else { Some(q) }); }
+                "hash" => { let f = value.trim_start_matches('#'); u.set_fragment(if f.is_empty() { None } else { Some(f) }); }
+                _ => {}
+            }
+            ret_url_parts(s, &mut rv, &u);
         },
         "log" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
             let st = state(s);

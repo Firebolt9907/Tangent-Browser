@@ -248,3 +248,18 @@ mod scroll_shift {
         assert!(last < first * 3, "full repaints got slower over time: first5={first}us last5={last}us");
     }
 }
+
+/// `:has()` matches and is re-evaluated when the DOM changes (Tangent patch: pref enabled).
+#[cfg(feature = "js")]
+#[test]
+fn has_selector_matches_and_invalidates() {
+    let mut p = page(r#"<html><head><style>
+        body { margin: 0 } .card { height: 20px; background: rgb(255, 0, 0) }
+        .card:has(.done) { background: rgb(0, 255, 0) }
+        </style></head><body><div class="card" id="c"><span id="s"></span></div></body></html>"#);
+    let buf = p.render_to_vec();
+    assert_eq!(px(&buf, 5, 5)[..3], [255, 0, 0]);
+    p.eval("document.getElementById('s').className = 'done'").unwrap();
+    let buf = p.render_to_vec();
+    assert_eq!(px(&buf, 5, 5)[..3], [0, 255, 0]);
+}

@@ -745,6 +745,43 @@ impl DocumentMutator<'_> {
         }
         // Mark ancestors dirty so the style traversal visits this subtree.
         node.mark_ancestors_dirty();
+        self.invalidate_relative_selector_anchors(node_id);
+    }
+
+    /// Tangent patch (`:has()` invalidation): an element changed, so any ancestor (or an
+    /// ancestor's earlier sibling, for `:has(~ x)`) that anchored a relative selector during
+    /// matching may now match differently. Restyle those anchors; non-subject anchors
+    /// (`.a:has(.b) .c`) also restyle their descendants.
+    fn invalidate_relative_selector_anchors(&mut self, node_id: NodeId) {
+        let mut anchors = Vec::new();
+        let mut cur = self.doc.nodes[node_id].parent;
+        while let Some(id) = cur {
+            let node = &self.doc.nodes[id];
+            let mut consider = vec![id];
+            if let Some(parent) = node.parent {
+                for &sib in &self.doc.nodes[parent].children {
+                    if sib == id { break; }
+                    consider.push(sib);
+                }
+            }
+            for c in consider {
+                let n = &self.doc.nodes[c];
+                if !n.is_element() { continue; }
+                let flags = n.selector_flags().get();
+                if flags.intersects(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR | ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT) {
+                    let subtree = flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT);
+                    anchors.push((c, subtree));
+                }
+            }
+            cur = node.parent;
+        }
+        for (id, subtree) in anchors {
+            let node = &mut self.doc.nodes[id];
+            if let Some(mut data) = node.try_stylo_element_data_mut().and_then(|s| s.get_mut()) {
+                data.hint |= if subtree { RestyleHint::restyle_subtree() } else { RestyleHint::RESTYLE_SELF };
+            }
+            node.mark_ancestors_dirty();
+        }
     }
 
     /// Restyle an in-document element whose child list changed, `changed` being the position
@@ -752,6 +789,8 @@ impl DocumentMutator<'_> {
     /// children are styled by the traversal regardless; the element and its other children
     /// only need restyling where its selector flags record a selector that depends on them.
     fn restyle_for_child_list_change(&mut self, parent_id: NodeId, changed: Range<usize>) {
+        // Tangent patch: `:has()` anchors above the parent (the parent itself is handled below).
+        self.invalidate_relative_selector_anchors(parent_id);
         let parent = &self.doc.nodes[parent_id];
         let flags = parent.selector_flags().get();
         let mut hint = RestyleHint::empty();

@@ -9,4 +9,5 @@ v8 = "=152.2.0"
 blitz-dom.workspace = true
 blitz-html.workspace = true
 blitz-traits.workspace = true
+stylo = { version = "0.24", default-features = false }
 url = "2.5"

@@ -201,7 +201,8 @@
     adoptNode(node) { node.remove(); return node; },
     get activeElement() { return activeElement ?? this.body; },
     get baseURI() { const b = this.querySelector('base[href]'); return b ? new URL(b.getAttribute('href'), pageUrl()).href : pageUrl(); },
-    elementFromPoint() { return null; },
+    elementFromPoint(x, y) { return wrap(tg.hit(Number(x), Number(y))); },
+    elementsFromPoint(x, y) { const out = []; for (let n = this.elementFromPoint(x, y); n instanceof Element; n = n.parentNode) out.push(n); return out; },
     getSelection() { return null; },
     createRange() {
       return { setStart() {}, setEnd() {}, collapse() {}, selectNode() {}, selectNodeContents() {}, getBoundingClientRect: () => new DOMRect(), getClientRects: () => [],
@@ -832,6 +833,33 @@
     }
   }
   class PerformanceObserver { constructor(cb) { this._cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } }
+  // User Timing + entry lookups (marks/measures are real; no resource/paint timing entries yet).
+  const perfEntries = [];
+  const timeOrigin = Date.now() - tg.now();
+  class PerformanceEntry { constructor(o) { Object.assign(this, o); } toJSON() { return { ...this }; } }
+  const performance = {
+    now: () => tg.now(), timeOrigin,
+    mark(name, opts = {}) { const e = new PerformanceEntry({ name: String(name), entryType: 'mark', startTime: opts.startTime ?? tg.now(), duration: 0, detail: opts.detail ?? null }); perfEntries.push(e); return e; },
+    measure(name, start, end) {
+      const t = (m) => (typeof m === 'number' ? m : m == null ? undefined : perfEntries.findLast((e) => e.name === m)?.startTime);
+      const o = typeof start === 'object' && start !== null ? start : { start, end };
+      const s = t(o.start) ?? 0, en = t(o.end) ?? tg.now();
+      const e = new PerformanceEntry({ name: String(name), entryType: 'measure', startTime: s, duration: en - s, detail: o.detail ?? null });
+      perfEntries.push(e); return e;
+    },
+    getEntries: () => perfEntries.slice(),
+    getEntriesByType: (t) => perfEntries.filter((e) => e.entryType === t),
+    getEntriesByName: (n, t) => perfEntries.filter((e) => e.name === n && (!t || e.entryType === t)),
+    clearMarks: (n) => { for (let i = perfEntries.length - 1; i >= 0; i--) if (perfEntries[i].entryType === 'mark' && (n === undefined || perfEntries[i].name === n)) perfEntries.splice(i, 1); },
+    clearMeasures: (n) => { for (let i = perfEntries.length - 1; i >= 0; i--) if (perfEntries[i].entryType === 'measure' && (n === undefined || perfEntries[i].name === n)) perfEntries.splice(i, 1); },
+    clearResourceTimings() {}, setResourceTimingBufferSize() {},
+    timing: { navigationStart: timeOrigin, fetchStart: timeOrigin, domLoading: timeOrigin, responseStart: timeOrigin, responseEnd: timeOrigin, loadEventEnd: 0, domContentLoadedEventEnd: 0 },
+    navigation: { type: 0, redirectCount: 0 },
+    toJSON() { return { timeOrigin }; },
+    addEventListener() {}, removeEventListener() {},
+  };
+  // Path2D is a canvas path builder; there is no canvas rendering yet, so it only records nothing.
+  class Path2D { constructor() {} addPath() {} closePath() {} moveTo() {} lineTo() {} bezierCurveTo() {} quadraticCurveTo() {} arc() {} arcTo() {} ellipse() {} rect() {} roundRect() {} }
   PerformanceObserver.supportedEntryTypes = Object.freeze([]);
 
   // ---- constructable stylesheets (Lit, many web components) --------------------------------
@@ -918,7 +946,7 @@
     fetch, Headers, Request, Response, XMLHttpRequest, XMLHttpRequestEventTarget, AbortController, AbortSignal,
     localStorage, sessionStorage, history, queueMicrotask, structuredClone, postMessage, reportError,
     MessageChannel, MessagePort, MessageEvent, BroadcastChannel, requestIdleCallback, cancelIdleCallback,
-    IntersectionObserver, IntersectionObserverEntry, ResizeObserver, PerformanceObserver, getComputedStyle, crypto,
+    IntersectionObserver, IntersectionObserverEntry, ResizeObserver, PerformanceObserver, PerformanceEntry, performance, Path2D, getComputedStyle, crypto,
     PopStateEvent: Event, FocusEvent: UIEvent, InputEvent: UIEvent, PointerEvent: MouseEvent, TouchEvent: UIEvent, WheelEvent: MouseEvent,
     get scrollX() { return tg.viewportScroll()[0]; }, get scrollY() { return tg.viewportScroll()[1]; },
     get pageXOffset() { return tg.viewportScroll()[0]; }, get pageYOffset() { return tg.viewportScroll()[1]; },

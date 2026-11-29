@@ -24,20 +24,32 @@ fn main() {
     let st = p.render(&mut buf, (w * 4) as usize);
     eprintln!("first frame: {} ms ({:?})", t.elapsed().as_millis(), st.map(|s| (s.resolve_us, s.paint_us)));
     let net = env::var("TANGENT_NET").is_ok_and(|v| v == "1");
+    // Event loop like the renderer's: deliver responses, run due timers, render; until the page
+    // settles (nothing pending and no timer due within 100 ms) or `TANGENT_SETTLE_MS` elapses.
+    let settle = env::var("TANGENT_SETTLE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5000u128);
     let t = Instant::now();
     let mut pending = reqs;
     let mut total = 0;
-    while !pending.is_empty() && total < 400 {
+    while t.elapsed().as_millis() < settle && total < 600 {
         for (id, url) in std::mem::take(&mut pending) {
             total += 1;
             let r = if net { fetch(&url) } else { Err("offline".into()) };
             p.deliver_resource(id, r);
         }
+        match p.next_timer_ms() {
+            Some(ms) if ms <= 100.0 => { std::thread::sleep(std::time::Duration::from_millis(ms as u64)); p.run_timers(); }
+            _ => {}
+        }
         p.render(&mut buf, (w * 4) as usize); // style resolution discovers more resources
         pending = p.take_resource_requests();
+        if pending.is_empty() && p.next_timer_ms().is_none_or(|ms| ms > 100.0) { break; }
     }
     eprintln!("resources: {total} in {} ms (net={net})", t.elapsed().as_millis());
-    for (l, m) in p.take_console().into_iter().take(20) { eprintln!("console {l}: {}", m.chars().take(200).collect::<String>()); }
+    for (l, m) in p.take_console().into_iter().take(30) { eprintln!("console {l}: {}", m.chars().take(220).collect::<String>()); }
+    // Visible text (script/style/noscript/template content excluded), as tools/site-sweep/chrome_ref.js.
+    if let Ok(v) = p.eval("(function(){const b=document.body;if(!b)return 0;const L=(e)=>e.textContent.replace(/\\s+/g,' ').trim().length;let n=L(b);for(const e of b.querySelectorAll('script,style,noscript,template'))n-=L(e);return Math.max(n,0)})() + ' text chars, ' + document.querySelectorAll('*').length + ' elements'") {
+        eprintln!("content: {v}");
+    }
     let t = Instant::now();
     let st = p.render(&mut buf, (w * 4) as usize);
     eprintln!("second frame: {} ms ({:?}); height {}", t.elapsed().as_millis(), st.map(|s| (s.resolve_us, s.paint_us)), p.content_height());

@@ -99,6 +99,12 @@ pub struct Page {
     script_queue: std::collections::VecDeque<(blitz_dom::NodeId, resources::ScriptSlot)>,
     #[cfg(feature = "js")]
     load_events_fired: bool,
+    /// Script-initiated requests completed by the net provider, waiting to go back into script.
+    #[cfg(feature = "js")]
+    script_net_done: resources::ScriptNetDone,
+    /// The viewport scrolled since script last heard about it (coalesced to once per frame).
+    #[cfg(feature = "js")]
+    viewport_moved: bool,
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -209,6 +215,10 @@ impl Page {
             script_queue: Default::default(),
             #[cfg(feature = "js")]
             load_events_fired: false,
+            #[cfg(feature = "js")]
+            script_net_done: Default::default(),
+            #[cfg(feature = "js")]
+            viewport_moved: false,
         }
     }
 
@@ -263,6 +273,10 @@ impl Page {
         self.scroll_remainder.0 -= wx;
         self.scroll_remainder.1 -= wy;
         self.damage |= Damage::SCROLL;
+        #[cfg(feature = "js")]
+        {
+            self.viewport_moved = self.script.is_some();
+        }
         true
     }
 
@@ -475,6 +489,15 @@ impl Page {
 
     #[cfg(feature = "js")]
     fn after_script(&mut self) {
+        if self.pump_script_net() {
+            // A completed module/script may unblock the document script queue.
+            #[cfg(feature = "js")]
+            if !self.script_queue.is_empty() {
+                self.run_ready_document_scripts();
+                self.maybe_fire_load_events();
+                self.pump_script_net();
+            }
+        }
         if let Some(script) = self.script.as_ref() {
             if script.take_mutated() {
                 self.damage |= Damage::STYLE | Damage::LAYOUT;
@@ -482,6 +505,46 @@ impl Page {
             self.console.extend(script.take_console().into_iter().map(|m| (m.level.to_owned(), m.text)));
         }
     }
+
+    /// Perform requests page script made (fetch/XHR, inserted scripts, module sources) through the
+    /// document's net provider — on Android, the browser-process broker and its URL policy — and
+    /// hand finished ones back to script. Synchronous providers complete immediately, so loop
+    /// until quiet (bounded).
+    #[cfg(feature = "js")]
+    fn pump_script_net(&mut self) -> bool {
+        let doc_id = self.doc.borrow().id();
+        let mut any = false;
+        for _ in 0..1000 {
+            let Some(host) = self.script.as_mut() else { return any };
+            let requests = host.take_net_requests();
+            let issued = !requests.is_empty();
+            for r in requests {
+                let refuse = |why: String| self.script_net_done.lock().unwrap().push((r.id, Err(why)));
+                if r.method != "GET" && r.method != "HEAD" {
+                    refuse(format!("{} requests are not supported by the Tangent engine yet (only GET)", r.method));
+                    continue;
+                }
+                let (Some(net), Ok(url)) = (self.net.as_ref(), blitz_traits::net::Url::parse(&r.url)) else {
+                    refuse(format!("No network for {}", r.url));
+                    continue;
+                };
+                let handler = resources::ScriptNetFetch { id: r.id, done: self.script_net_done.clone() };
+                net.fetch(doc_id, blitz_traits::net::Request::get(url), Box::new(handler));
+            }
+            let done = std::mem::take(&mut *self.script_net_done.lock().unwrap());
+            if done.is_empty() && !issued {
+                break;
+            }
+            any |= !done.is_empty();
+            for (id, result) in done {
+                host.complete_net(id, result);
+            }
+        }
+        any
+    }
+
+    #[cfg(not(feature = "js"))]
+    fn pump_script_net(&mut self) -> bool { false }
 
     /// Start the script runtime only if the document has scripts: static pages never pay for a
     /// V8 context (memory) or script execution (energy). External scripts are requested through
@@ -494,11 +557,14 @@ impl Page {
             return;
         }
         let url = self.doc.borrow().base_url().to_string();
-        let host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
+        let mut host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
         let doc_id = self.doc.borrow().id();
         for (node, s) in host.document_scripts() {
             let slot = match s {
                 tangent_js::DocScript::Inline(text) => resources::ScriptSlot::Ready(Ok(text), None),
+                tangent_js::DocScript::Module { url, source } => {
+                    resources::ScriptSlot::Module(host.add_document_module(url.as_deref(), source.as_deref()))
+                }
                 tangent_js::DocScript::Unsupported(why) => resources::ScriptSlot::Ready(Err(why), None),
                 tangent_js::DocScript::External(src) => match (&self.net, blitz_traits::net::Url::parse(&src)) {
                     (Some(net), Ok(u)) => {
@@ -518,11 +584,51 @@ impl Page {
     /// Run queued scripts from the front while they are ready; fire load events at the end.
     #[cfg(feature = "js")]
     fn pump_scripts(&mut self) {
-        let Some(host) = self.script.as_mut() else { return };
+        // Module sources and inserted scripts arrive through the script network queue, so drain it
+        // and re-check the document queue until neither makes progress.
+        for _ in 0..64 {
+            let progressed = self.run_ready_document_scripts();
+            let net = self.pump_script_net();
+            if !progressed && !net {
+                break;
+            }
+        }
+        self.maybe_fire_load_events();
+        self.after_script();
+    }
+
+    /// `DOMContentLoaded` + `load`, once, after the last document script has run.
+    #[cfg(feature = "js")]
+    fn maybe_fire_load_events(&mut self) {
+        if let Some(host) = self.script.as_mut() {
+            if self.script_queue.is_empty() && !self.load_events_fired {
+                self.load_events_fired = true;
+                host.fire_load_events();
+            }
+        }
+    }
+
+    /// Run document scripts from the front of the queue while they are ready. Returns whether any ran.
+    #[cfg(feature = "js")]
+    fn run_ready_document_scripts(&mut self) -> bool {
+        let Some(host) = self.script.as_mut() else { return false };
+        let mut ran = false;
         while let Some((node, front)) = self.script_queue.front() {
             let node = *node;
+            if let resources::ScriptSlot::Module(handle) = front {
+                let handle = *handle;
+                match host.document_module_status(handle) {
+                    tangent_js::GraphStatus::Pending => break, // still downloading its imports
+                    tangent_js::GraphStatus::Ready => host.run_document_module(handle),
+                    tangent_js::GraphStatus::Failed(e) => self.console.push(("error".to_owned(), e)),
+                }
+                self.script_queue.pop_front();
+                ran = true;
+                continue;
+            }
             let Some((result, url)) = front.take_ready() else { break }; // still downloading
             self.script_queue.pop_front();
+            ran = true;
             if result.is_ok() { host.set_current_script(Some(node)); }
             match (result, url) {
                 (Ok(src), None) => { let _ = host.eval(&src); }
@@ -531,11 +637,7 @@ impl Page {
             }
             host.set_current_script(None);
         }
-        if self.script_queue.is_empty() && !self.load_events_fired {
-            self.load_events_fired = true;
-            host.fire_load_events();
-        }
-        self.after_script();
+        ran
     }
 
     /// Document `<title>` text, if any.
@@ -606,6 +708,14 @@ impl Page {
 
     /// Bring `self.frame` up to date with the document. `None` when nothing was damaged.
     fn update_frame(&mut self) -> Option<FrameStats> {
+        // Scroll observers (IntersectionObserver lazy loading, `scroll` listeners): once per frame.
+        #[cfg(feature = "js")]
+        if std::mem::take(&mut self.viewport_moved) {
+            if let Some(host) = self.script.as_mut() {
+                host.viewport_changed();
+            }
+            self.after_script();
+        }
         if self.damage.is_empty() {
             return None;
         }

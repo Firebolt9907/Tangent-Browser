@@ -104,8 +104,28 @@ impl HostNetState {
     }
 }
 
-/// One classic script in document order.
+/// Completed script-initiated requests (fetch/XHR, inserted scripts, module sources), by the
+/// script host's request id; drained by `Page` into `ScriptHost::complete_net`.
+pub(crate) type ScriptNetDone = Arc<std::sync::Mutex<Vec<(u32, Result<Vec<u8>, String>)>>>;
+
+pub(crate) struct ScriptNetFetch {
+    pub id: u32,
+    pub done: ScriptNetDone,
+}
+
+impl NetHandler for ScriptNetFetch {
+    fn bytes(self: Box<Self>, _url: String, bytes: Bytes) {
+        self.done.lock().unwrap().push((self.id, Ok(bytes.to_vec())));
+    }
+    fn error(self: Box<Self>, _url: String, error: String) {
+        self.done.lock().unwrap().push((self.id, Err(error)));
+    }
+}
+
+/// One document script, in document order.
 pub(crate) enum ScriptSlot {
+    /// A `<script type=module>`: a handle into the script host's module roots.
+    Module(usize),
     /// Source (or a reason it cannot run), plus the URL for external scripts.
     Ready(Result<String, String>, Option<String>),
     /// External script still being fetched.
@@ -117,6 +137,7 @@ impl ScriptSlot {
     pub(crate) fn take_ready(&self) -> Option<(Result<String, String>, Option<String>)> {
         match self {
             ScriptSlot::Ready(r, url) => Some((r.clone(), url.clone())),
+            ScriptSlot::Module(_) => None, // handled by Page::pump_scripts
             ScriptSlot::Pending(url, cell) => {
                 let r = cell.lock().unwrap().clone()?;
                 Some((r.map_err(|e| format!("Failed to load script {url}: {e}")), Some(url.clone())))

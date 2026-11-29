@@ -239,3 +239,10 @@ fn document_cookie_is_empty_and_writes_are_dropped() {
     assert_eq!(eval(&mut h, "document.cookie = 'a=1'; String(document.cookie.match(/a=1/))"), "null");
     assert_eq!(eval(&mut h, "document.visibilityState + ',' + document.hidden + ',' + document.domain"), "visible,false,example.test");
 }
+
+#[test]
+fn promise_callbacks_run_after_a_script() {
+    let (_d, mut h) = page("<html><body></body></html>");
+    eval(&mut h, "window.x = 0; Promise.resolve().then(() => { window.x = 1 }); queueMicrotask && 0");
+    assert_eq!(eval(&mut h, "String(window.x)"), "1");
+}

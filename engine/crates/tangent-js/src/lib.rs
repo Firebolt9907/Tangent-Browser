@@ -22,10 +22,17 @@ use blitz_html::HtmlDocument;
 
 pub use v8;
 
+mod net;
+pub use net::{GraphStatus, NetRequest};
+use net::{ModRoot, ModState, NetKind, RootKind};
+
 /// Maximum time a single script task may run before it is terminated.
 pub const SCRIPT_TIMEOUT: Duration = Duration::from_secs(10);
 
-const PRELUDE: &str = include_str!("prelude.js");
+/// The DOM prelude with the web platform APIs (`web.js`) spliced in at `/*@WEB_APIS@*/`.
+static PRELUDE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    include_str!("prelude.js").replacen("/*@WEB_APIS@*/", include_str!("web.js"), 1)
+});
 
 /// A `<script>` element, classified.
 #[derive(Debug, Clone, PartialEq)]
@@ -33,6 +40,8 @@ pub enum DocScript {
     Inline(String),
     /// Absolute URL of a classic external script.
     External(String),
+    /// `<script type=module>`: external (absolute URL) or inline source.
+    Module { url: Option<String>, source: Option<String> },
     /// Not executed, with the reason (reported to the console, never skipped silently).
     Unsupported(String),
 }
@@ -52,6 +61,10 @@ struct State {
     console: RefCell<Vec<ConsoleMessage>>,
     start: Instant,
     url: String,
+    /// Requests made by script, waiting for the embedder ([`ScriptHost::take_net_requests`]).
+    net: RefCell<net::Net>,
+    /// ES module map and pending module roots.
+    modules: RefCell<net::Modules>,
 }
 
 thread_local! {
@@ -75,7 +88,15 @@ fn init_v8() {
 fn with_isolate<R>(f: impl FnOnce(&mut v8::OwnedIsolate) -> R) -> R {
     init_v8();
     ISOLATE.with_borrow_mut(|slot| {
-        let iso = slot.get_or_insert_with(|| v8::Isolate::new(v8::CreateParams::default()));
+        let iso = slot.get_or_insert_with(|| {
+            let mut iso = v8::Isolate::new(v8::CreateParams::default());
+            // Microtasks (promise reactions, queueMicrotask) run at the end of every task we
+            // enter (ScriptHost::enter), as HTML's event loop specifies.
+            iso.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+            iso.set_host_import_module_dynamically_callback(dynamic_import_cb);
+            iso.set_host_initialize_import_meta_object_callback(import_meta_cb);
+            iso
+        });
         f(iso)
     })
 }
@@ -86,6 +107,8 @@ pub struct ScriptHost {
     /// Object returned by the prelude: host entry points (dispatch, timers, lifecycle).
     hooks: v8::Global<v8::Object>,
     state: Rc<State>,
+    /// Re-entrancy guard for [`settle_modules`](Self::settle_modules).
+    settling: Cell<bool>,
 }
 
 impl ScriptHost {
@@ -97,6 +120,8 @@ impl ScriptHost {
             console: RefCell::new(Vec::new()),
             start: Instant::now(),
             url: url.to_owned(),
+            net: RefCell::new(net::Net::default()),
+            modules: RefCell::new(net::Modules::default()),
         });
         with_isolate(|isolate| {
             v8::scope!(let hs, isolate);
@@ -104,7 +129,7 @@ impl ScriptHost {
             context.set_slot(state.clone());
             let scope = &mut v8::ContextScope::new(hs, context);
             let natives = build_natives(scope);
-            let src = v8::String::new(scope, PRELUDE).unwrap();
+            let src = v8::String::new(scope, &PRELUDE).unwrap();
             let script = v8::Script::compile(scope, src, None).expect("prelude compiles");
             let factory = script.run(scope).expect("prelude evaluates");
             let factory = v8::Local::<v8::Function>::try_from(factory).expect("prelude returns a function");
@@ -117,6 +142,7 @@ impl ScriptHost {
                 context: v8::Global::new(scope, context),
                 hooks: v8::Global::new(scope, hooks),
                 state,
+                settling: Cell::new(false),
             }
         })
     }
@@ -133,6 +159,7 @@ impl ScriptHost {
                     self.set_current_script(None);
                 }
                 DocScript::External(src) => self.report("warn", format!("External script not loaded: {src}")),
+                DocScript::Module { .. } => self.report("warn", "Module script not loaded (no loader)".into()),
                 DocScript::Unsupported(why) => self.report("warn", why),
             }
         }
@@ -155,10 +182,17 @@ impl ScriptHost {
                     return None;
                 }
                 if ty == "module" {
-                    return Some((id, DocScript::Unsupported(format!(
-                        "Module scripts are not supported yet{}",
-                        src.as_deref().map(|s| format!(": {s}")).unwrap_or_default()
-                    ))));
+                    return Some((id, match src {
+                        Some(src) => DocScript::Module {
+                            url: Some(base.base_url().join(&src).map(|u| u.to_string()).unwrap_or(src)),
+                            source: None,
+                        },
+                        None => DocScript::Module { url: None, source: Some(node.text_content()) },
+                    }));
+                }
+                // A module-capable browser must skip `nomodule` fallbacks (often legacy bundles).
+                if el.attr(local_name!("nomodule")).is_some() {
+                    return None;
                 }
                 Some((id, match src {
                     Some(src) => DocScript::External(base.base_url().join(&src).map(|u| u.to_string()).unwrap_or(src)),
@@ -170,7 +204,7 @@ impl ScriptHost {
 
     /// Evaluate a script fetched from `url` (named in error messages).
     pub fn eval_external(&mut self, source: &str, url: &str) -> Result<String, String> {
-        self.eval(source).map_err(|e| {
+        self.eval_with_name(source, Some(url)).map_err(|e| {
             let msg = format!("{e} [{url}]");
             if let Some(last) = self.state.console.borrow_mut().last_mut() {
                 last.text = msg.clone();
@@ -186,6 +220,12 @@ impl ScriptHost {
         self.call_hook("setCurrentScript", |s| vec![v8::Number::new(s, node.map_or(-1.0, id_js)).into()]);
     }
 
+    /// The viewport scrolled (or resized): re-evaluate intersection/resize observers and fire
+    /// `scroll`. Cheap when the page registered none.
+    pub fn viewport_changed(&mut self) {
+        self.call_hook("viewportChanged", |_| vec![]);
+    }
+
     /// Fire `DOMContentLoaded` then `load` (after all scripts have run).
     pub fn fire_load_events(&mut self) {
         self.call_hook("lifecycle", |s| vec![v8::String::new(s, "DOMContentLoaded").unwrap().into()]);
@@ -195,11 +235,19 @@ impl ScriptHost {
     /// Evaluate `source` as a classic script. Returns the completion value as a string, or the
     /// exception message (which is also logged to the console).
     pub fn eval(&mut self, source: &str) -> Result<String, String> {
+        self.eval_with_name(source, None)
+    }
+
+    /// Evaluate a classic script; `name` (its URL) is the base for `import()` inside it.
+    fn eval_with_name(&mut self, source: &str, name: Option<&str>) -> Result<String, String> {
         let state = self.state.clone();
-        self.enter(|scope| {
+        let r = self.enter(|scope| {
             v8::tc_scope!(let tc, scope);
             let Some(code) = v8::String::new(tc, source) else { return Err("source too large".into()) };
-            let result = v8::Script::compile(tc, code, None).and_then(|s| s.run(tc));
+            let origin = name.and_then(|n| v8::String::new(tc, n)).map(|n| {
+                v8::ScriptOrigin::new(tc, n.into(), 0, 0, false, 0, None, false, false, false, None)
+            });
+            let result = v8::Script::compile(tc, code, origin.as_ref()).and_then(|s| s.run(tc));
             match result {
                 Some(v) => Ok(v.to_rust_string_lossy(tc)),
                 None => {
@@ -208,7 +256,212 @@ impl ScriptHost {
                     Err(msg)
                 }
             }
-        })
+        });
+        self.settle_modules();
+        r
+    }
+
+    // ---- networking (performed by the embedder) -------------------------------------------
+
+    /// Requests page script has made since the last call. The embedder performs each one and
+    /// answers with [`complete_net`](Self::complete_net) (in any order, possibly much later).
+    pub fn take_net_requests(&self) -> Vec<NetRequest> {
+        std::mem::take(&mut self.state.net.borrow_mut().queue)
+    }
+
+    /// Deliver the response body (or the failure) for request `id`.
+    pub fn complete_net(&mut self, id: u32, result: Result<Vec<u8>, String>) {
+        let Some(kind) = self.state.net.borrow_mut().kinds.remove(&id) else { return };
+        match kind {
+            NetKind::Fetch => {
+                // An HTTP error status is a response (fetch resolves with !ok); only a network
+                // failure rejects.
+                let (ok, status, body, err) = match result {
+                    Ok(b) => (true, 200u16, Some(b), String::new()),
+                    Err(e) => match net::http_status_of(&e) {
+                        Some(code) => (true, code, Some(Vec::new()), String::new()),
+                        None => (false, 0, None, e),
+                    },
+                };
+                self.call_hook("netDone", |s| {
+                    let body: v8::Local<v8::Value> = match body {
+                        Some(b) => {
+                            let store = v8::ArrayBuffer::new_backing_store_from_vec(b).make_shared();
+                            v8::ArrayBuffer::with_backing_store(s, &store).into()
+                        }
+                        None => v8::null(s).into(),
+                    };
+                    vec![
+                        v8::Number::new(s, id as f64).into(),
+                        v8::Boolean::new(s, ok).into(),
+                        v8::Number::new(s, status as f64).into(),
+                        body,
+                        v8::String::new(s, &err).unwrap().into(),
+                    ]
+                });
+            }
+            NetKind::ClassicScript(node, url) => {
+                let ok = match result {
+                    Ok(bytes) => {
+                        let src = String::from_utf8_lossy(&bytes).into_owned();
+                        self.set_current_script(Some(node));
+                        let _ = self.eval_external(&src, &url);
+                        self.set_current_script(None);
+                        true
+                    }
+                    Err(e) => {
+                        self.report("warn", format!("Failed to load script {url}: {e}"));
+                        false
+                    }
+                };
+                self.script_done(node, ok);
+            }
+            NetKind::Module(url) => {
+                match result {
+                    Ok(bytes) => {
+                        let src = String::from_utf8_lossy(&bytes).into_owned();
+                        let state = self.state.clone();
+                        self.enter(|scope| compile_module(scope, &state, &url, &src));
+                    }
+                    Err(e) => {
+                        self.state.modules.borrow_mut().map.insert(url.clone(), ModState::Failed(format!("Failed to load module {url}: {e}")));
+                    }
+                }
+                self.settle_modules();
+            }
+        }
+    }
+
+    // ---- ES modules ------------------------------------------------------------------------
+
+    /// Start loading a `<script type=module>` from the document (external `url`, or inline
+    /// `source`). Returns a handle for [`document_module_status`](Self::document_module_status) /
+    /// [`run_document_module`](Self::run_document_module): the engine runs document modules in
+    /// document order, deferred, like the HTML spec.
+    pub fn add_document_module(&mut self, url: Option<&str>, source: Option<&str>) -> usize {
+        let key = self.module_key(url);
+        match source {
+            Some(src) => {
+                let state = self.state.clone();
+                let src = src.to_owned();
+                let k = key.clone();
+                self.enter(|scope| compile_module(scope, &state, &k, &src));
+            }
+            None => request_module(&self.state, &key),
+        }
+        let mut m = self.state.modules.borrow_mut();
+        m.roots.push(ModRoot { url: key, kind: RootKind::Document, done: false });
+        m.roots.len() - 1
+    }
+
+    /// Whether a document module's graph has loaded.
+    pub fn document_module_status(&self, handle: usize) -> GraphStatus {
+        let m = self.state.modules.borrow();
+        match m.roots.get(handle) {
+            Some(r) => m.graph_status(&r.url),
+            None => GraphStatus::Failed("unknown module".into()),
+        }
+    }
+
+    /// Instantiate and evaluate a document module whose graph is ready.
+    pub fn run_document_module(&mut self, handle: usize) {
+        let url = {
+            let mut m = self.state.modules.borrow_mut();
+            let Some(r) = m.roots.get_mut(handle) else { return };
+            if r.done { return; }
+            r.done = true;
+            r.url.clone()
+        };
+        let state = self.state.clone();
+        let hooks = self.hooks.clone();
+        self.enter(|scope| {
+            if let Err(e) = run_module(scope, &url, &hooks) {
+                state.console.borrow_mut().push(ConsoleMessage { level: "error", text: e });
+            }
+        });
+        self.settle_modules();
+    }
+
+    /// Key for a module: its absolute URL, or a unique URL for an inline module.
+    fn module_key(&self, url: Option<&str>) -> String {
+        match url {
+            Some(u) => u.to_owned(),
+            None => {
+                let mut m = self.state.modules.borrow_mut();
+                m.inline_seq += 1;
+                let base = self.state.doc.borrow().base_url().to_string();
+                format!("{}#tangent-inline-module-{}", base.split('#').next().unwrap_or(""), m.inline_seq)
+            }
+        }
+    }
+
+    /// Run inserted module scripts and settle `import()` promises whose graphs are complete.
+    fn settle_modules(&mut self) {
+        if self.settling.replace(true) {
+            return;
+        }
+        for _ in 0..64 {
+            let next = {
+                let m = self.state.modules.borrow();
+                m.roots.iter().enumerate().find_map(|(i, r)| {
+                    if r.done || matches!(r.kind, RootKind::Document) {
+                        return None;
+                    }
+                    match m.graph_status(&r.url) {
+                        GraphStatus::Pending => None,
+                        s => Some((i, s)),
+                    }
+                })
+            };
+            let Some((i, status)) = next else { break };
+            let (url, kind) = {
+                let mut m = self.state.modules.borrow_mut();
+                let r = &mut m.roots[i];
+                r.done = true;
+                (r.url.clone(), std::mem::replace(&mut r.kind, RootKind::Document))
+            };
+            let state = self.state.clone();
+            let hooks = self.hooks.clone();
+            let ok = self.enter(|scope| {
+                let result = match &status {
+                    GraphStatus::Failed(e) => Err(e.clone()),
+                    _ => run_module(scope, &url, &hooks),
+                };
+                match (&kind, result) {
+                    (RootKind::Dynamic(resolver), Ok((module, evaluation))) => {
+                        let resolver = v8::Local::new(scope, resolver);
+                        let ns = module.get_module_namespace();
+                        // Resolve after evaluation finishes (top-level await): chain on its promise.
+                        let value = chain_namespace(scope, &hooks, evaluation, ns);
+                        resolver.resolve(scope, value);
+                        true
+                    }
+                    (RootKind::Dynamic(resolver), Err(e)) => {
+                        let resolver = v8::Local::new(scope, resolver);
+                        let msg = v8::String::new(scope, &e).unwrap();
+                        let exc = v8::Exception::type_error(scope, msg);
+                        resolver.reject(scope, exc);
+                        false
+                    }
+                    (_, Ok(_)) => true,
+                    (_, Err(e)) => {
+                        state.console.borrow_mut().push(ConsoleMessage { level: "error", text: e });
+                        false
+                    }
+                }
+            });
+            if let RootKind::Element(node) = kind {
+                self.script_done(node, ok);
+            }
+        }
+        self.settling.set(false);
+    }
+
+    /// Fire `load` (or `error`) at a script element inserted by page script.
+    fn script_done(&mut self, node: NodeId, ok: bool) {
+        self.call_hook("scriptDone", |s| {
+            vec![v8::Number::new(s, id_js(node)).into(), v8::Boolean::new(s, ok).into()]
+        });
     }
 
     /// Dispatch a bubbling, cancelable `click` at `node`. Returns true if a listener called
@@ -259,7 +512,7 @@ impl ScriptHost {
     ) -> Option<bool> {
         let hooks = self.hooks.clone();
         let state = self.state.clone();
-        self.enter(|scope| {
+        let r = self.enter(|scope| {
             v8::tc_scope!(let tc, scope);
             let hooks = v8::Local::new(tc, &hooks);
             let f = get_fn(tc, hooks, name)?;
@@ -273,7 +526,9 @@ impl ScriptHost {
                     None
                 }
             }
-        })
+        });
+        self.settle_modules();
+        r
     }
 
     /// Enter this page's context on the thread's isolate, with the watchdog armed.
@@ -286,7 +541,9 @@ impl ScriptHost {
                 v8::scope!(let hs, isolate);
                 let ctx = v8::Local::new(hs, &context);
                 let scope = &mut v8::ContextScope::new(hs, ctx);
-                f(scope)
+                let r = f(scope);
+                scope.perform_microtask_checkpoint();
+                r
             };
             WATCHDOG.with(|w| w.disarm());
             if isolate.is_execution_terminating() {
@@ -295,6 +552,174 @@ impl ScriptHost {
             r
         })
     }
+}
+
+// ---- module helpers -----------------------------------------------------------------------
+
+/// Queue a module source fetch unless the URL is already known.
+fn request_module(st: &State, url: &str) {
+    let mut m = st.modules.borrow_mut();
+    if m.map.contains_key(url) {
+        return;
+    }
+    m.map.insert(url.to_owned(), ModState::Fetching);
+    drop(m);
+    st.net.borrow_mut().request("GET", url, NetKind::Module(url.to_owned()));
+}
+
+/// Compile a module's source, record it, and request its static imports.
+fn compile_module(scope: &mut v8::PinScope<'_, '_>, st: &State, url: &str, source: &str) {
+    let result = (|| {
+        v8::tc_scope!(let tc, scope);
+        let code = v8::String::new(tc, source).ok_or("module source too large")?;
+        let name = v8::String::new(tc, url).ok_or("bad module url")?;
+        let origin = v8::ScriptOrigin::new(tc, name.into(), 0, 0, false, 0, None, false, false, true, None);
+        let mut src = v8::script_compiler::Source::new(code, Some(&origin));
+        let Some(module) = v8::script_compiler::compile_module(tc, &mut src) else {
+            return Err(format!("{} [{url}]", exception_text(tc)));
+        };
+        let requests = module.get_module_requests();
+        let mut deps = Vec::new();
+        for i in 0..requests.length() {
+            let Some(req) = requests.get(tc, i).and_then(|r| v8::Local::<v8::ModuleRequest>::try_from(r).ok()) else { continue };
+            let spec = req.get_specifier().to_rust_string_lossy(tc);
+            deps.push(net::resolve_specifier(&spec, url).map_err(|e| format!("{e} [{url}]"))?);
+        }
+        let mut m = st.modules.borrow_mut();
+        m.by_hash.insert(module.get_identity_hash().get(), url.to_owned());
+        m.map.insert(url.to_owned(), ModState::Ready(v8::Global::new(tc, module), deps.clone()));
+        Ok(deps)
+    })();
+    match result {
+        Ok(deps) => {
+            for d in deps {
+                request_module(st, &d);
+            }
+        }
+        Err(e) => {
+            st.modules.borrow_mut().map.insert(url.to_owned(), ModState::Failed(e));
+        }
+    }
+}
+
+/// Instantiate (if needed) and evaluate the module at `url`; returns it and its evaluation promise.
+/// A rejected evaluation is reported to the console by the prelude's `watchModule` hook.
+fn run_module<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    url: &str,
+    hooks: &v8::Global<v8::Object>,
+) -> Result<(v8::Local<'s, v8::Module>, v8::Local<'s, v8::Value>), String> {
+    let st = state(scope);
+    let module = match st.modules.borrow().map.get(url) {
+        Some(ModState::Ready(g, _)) => v8::Local::new(scope, g),
+        Some(ModState::Failed(e)) => return Err(e.clone()),
+        _ => return Err(format!("Module not loaded: {url}")),
+    };
+    v8::tc_scope!(let tc, scope);
+    if module.get_status() == v8::ModuleStatus::Uninstantiated
+        && module.instantiate_module(tc, resolve_module_cb).is_none()
+    {
+        return Err(format!("{} [{url}]", exception_text(tc)));
+    }
+    let evaluation = match module.get_status() {
+        v8::ModuleStatus::Instantiated => match module.evaluate(tc) {
+            Some(v) => v,
+            None => return Err(format!("{} [{url}]", exception_text(tc))),
+        },
+        v8::ModuleStatus::Errored => {
+            let e = module.get_exception().to_rust_string_lossy(tc);
+            return Err(format!("{e} [{url}]"));
+        }
+        _ => v8::undefined(tc).into(), // already evaluated (shared dependency)
+    };
+    let hooks = v8::Local::new(tc, hooks);
+    if let Some(f) = get_fn(tc, hooks, "watchModule") {
+        let recv = v8::undefined(tc).into();
+        let u = v8::String::new(tc, url).unwrap();
+        f.call(tc, recv, &[evaluation, u.into()]);
+    }
+    // Locals created inside the TryCatch scope live in the enclosing handle scope.
+    Ok((module, evaluation))
+}
+
+/// A promise for `namespace` that settles after `evaluation` (top-level await).
+fn chain_namespace<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    hooks: &v8::Global<v8::Object>,
+    evaluation: v8::Local<'s, v8::Value>,
+    namespace: v8::Local<'s, v8::Value>,
+) -> v8::Local<'s, v8::Value> {
+    let hooks = v8::Local::new(scope, hooks);
+    let Some(f) = get_fn(scope, hooks, "afterModule") else { return namespace };
+    let recv = v8::undefined(scope).into();
+    f.call(scope, recv, &[evaluation, namespace]).unwrap_or(namespace)
+}
+
+fn resolve_module_cb<'s>(
+    context: v8::Local<'s, v8::Context>,
+    specifier: v8::Local<'s, v8::String>,
+    _import_attributes: v8::Local<'s, v8::FixedArray>,
+    referrer: v8::Local<'s, v8::Module>,
+) -> Option<v8::Local<'s, v8::Module>> {
+    v8::callback_scope!(unsafe scope, context);
+    let st = context.get_slot::<State>()?;
+    let spec = specifier.to_rust_string_lossy(scope);
+    let m = st.modules.borrow();
+    let found = m
+        .by_hash
+        .get(&referrer.get_identity_hash().get())
+        .and_then(|base| net::resolve_specifier(&spec, base).ok())
+        .and_then(|url| match m.map.get(&url) {
+            Some(ModState::Ready(g, _)) => Some(v8::Local::new(scope, g)),
+            _ => None,
+        });
+    if found.is_none() {
+        let msg = v8::String::new(scope, &format!("Cannot resolve module '{spec}'")).unwrap();
+        let exc = v8::Exception::type_error(scope, msg);
+        scope.throw_exception(exc);
+    }
+    found
+}
+
+fn dynamic_import_cb<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    _host_defined_options: v8::Local<'s, v8::Data>,
+    resource_name: v8::Local<'s, v8::Value>,
+    specifier: v8::Local<'s, v8::String>,
+    _import_attributes: v8::Local<'s, v8::FixedArray>,
+) -> Option<v8::Local<'s, v8::Promise>> {
+    let st = state(scope);
+    let resolver = v8::PromiseResolver::new(scope)?;
+    let promise = resolver.get_promise(scope);
+    let spec = specifier.to_rust_string_lossy(scope);
+    let named = if resource_name.is_string() { resource_name.to_rust_string_lossy(scope) } else { String::new() };
+    let base = if named.starts_with("http") || named.starts_with("file:") {
+        named
+    } else {
+        st.doc.borrow().base_url().to_string()
+    };
+    match net::resolve_specifier(&spec, &base) {
+        Ok(url) => {
+            request_module(&st, &url);
+            let g = v8::Global::new(scope, resolver);
+            st.modules.borrow_mut().roots.push(ModRoot { url, kind: RootKind::Dynamic(g), done: false });
+        }
+        Err(e) => {
+            let msg = v8::String::new(scope, &e).unwrap();
+            let exc = v8::Exception::type_error(scope, msg);
+            resolver.reject(scope, exc);
+        }
+    }
+    Some(promise)
+}
+
+extern "C" fn import_meta_cb(context: v8::Local<v8::Context>, module: v8::Local<v8::Module>, meta: v8::Local<v8::Object>) {
+    v8::callback_scope!(unsafe scope, context);
+    let Some(st) = context.get_slot::<State>() else { return };
+    let url = st.modules.borrow().by_hash.get(&module.get_identity_hash().get()).cloned().unwrap_or_default();
+    let key = v8::String::new(scope, "url").unwrap();
+    let value = v8::String::new(scope, url.split("#tangent-inline-module-").next().unwrap_or("")).unwrap();
+    meta.create_data_property(scope, key.into(), value.into());
 }
 
 fn get_fn<'s>(
@@ -487,6 +912,130 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let elems: Vec<v8::Local<v8::Value>> = v.iter().map(|&n| v8::Number::new(s, n).into()).collect();
             rv.set(v8::Array::new_with_elements(s, &elems).into());
         },
+        // ---- network (performed by the embedder; see net.rs) ----
+        "netRequest" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let (method, url) = (arg_str(s, &a, 0), arg_str(s, &a, 1));
+            let id = st.net.borrow_mut().request(&method, &url, NetKind::Fetch);
+            rv.set(v8::Number::new(s, id as f64).into());
+        },
+        "loadScript" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
+            let st = state(s);
+            let Some(node) = arg_id(s, &a, 0) else { return };
+            let url = arg_str(s, &a, 1);
+            st.net.borrow_mut().request("GET", &url, NetKind::ClassicScript(node, url.clone()));
+        },
+        "loadModule" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
+            // (node, url | null, inlineSource | null): a module script inserted by page script.
+            let st = state(s);
+            let Some(node) = arg_id(s, &a, 0) else { return };
+            let key = if a.get(1).is_string() {
+                arg_str(s, &a, 1)
+            } else {
+                let mut m = st.modules.borrow_mut();
+                m.inline_seq += 1;
+                let base = st.doc.borrow().base_url().to_string();
+                format!("{}#tangent-inline-module-{}", base.split('#').next().unwrap_or(""), m.inline_seq)
+            };
+            if a.get(2).is_string() {
+                let src = arg_str(s, &a, 2);
+                compile_module(s, &st, &key, &src);
+            } else {
+                request_module(&st, &key);
+            }
+            st.modules.borrow_mut().roots.push(ModRoot { url: key, kind: RootKind::Element(node), done: false });
+        },
+        "createNS" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // createElementNS(namespace, qualifiedName): SVG/MathML elements need their namespace.
+            let st = state(s);
+            let namespace = arg_str(s, &a, 0);
+            let qname = arg_str(s, &a, 1);
+            let (prefix, local) = match qname.split_once(':') {
+                Some((p, l)) => (Some(blitz_dom::Prefix::from(p)), l.to_owned()),
+                None => (None, qname.clone()),
+            };
+            let name = QualName::new(prefix, blitz_dom::Namespace::from(namespace.as_str()), LocalName::from(local.as_str()));
+            let id = st.doc.borrow_mut().mutate().create_element(name, vec![]);
+            rv.set(v8::Number::new(s, id_js(id)).into());
+        },
+        "createComment" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let text = arg_str(s, &a, 0);
+            let id = st.doc.borrow_mut().mutate().create_comment_node(&text);
+            rv.set(v8::Number::new(s, id_js(id)).into());
+        },
+        "randomBytes" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // crypto.getRandomValues: the OS CSPRNG (readable in the isolated renderer).
+            let n = (a.get(0).number_value(s).unwrap_or(0.0) as usize).min(65536);
+            let mut buf = vec![0u8; n];
+            use std::io::Read;
+            if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_err() {
+                return throw(s, "QuotaExceededError: no entropy source");
+            }
+            let store = v8::ArrayBuffer::new_backing_store_from_vec(buf).make_shared();
+            rv.set(v8::ArrayBuffer::with_backing_store(s, &store).into());
+        },
+        // ---- layout queries (resolve style + layout first, like a browser's forced layout) ----
+        "rect" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // [x, y, width, height] of the border box, viewport-relative, in CSS px.
+            let st = state(s);
+            let Some(id) = arg_id(s, &a, 0) else { return };
+            let r = {
+                let mut doc = st.doc.borrow_mut();
+                doc.resolve(0.0);
+                let scroll = doc.viewport_scroll();
+                doc.get_node(id).map(|n| {
+                    let p = n.absolute_position(0.0, 0.0);
+                    let l = n.final_layout();
+                    [p.x as f64 - scroll.x, p.y as f64 - scroll.y, l.size.width as f64, l.size.height as f64]
+                })
+            };
+            let v = r.unwrap_or([0.0; 4]);
+            let elems: Vec<v8::Local<v8::Value>> = v.iter().map(|&n| v8::Number::new(s, n).into()).collect();
+            rv.set(v8::Array::new_with_elements(s, &elems).into());
+        },
+        "computedStyle" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let Some(id) = arg_id(s, &a, 0) else { return };
+            let prop = arg_str(s, &a, 1);
+            let v = {
+                let mut doc = st.doc.borrow_mut();
+                doc.resolve(0.0);
+                if doc.get_node(id).is_some_and(|n| n.is_element()) { doc.resolved_style_value(id, &prop) } else { String::new() }
+            };
+            ret_str(s, &mut rv, &v);
+        },
+        "clone" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            // cloneNode(deep): deep uses Blitz's subtree clone; shallow copies name + attributes.
+            let st = state(s);
+            let Some(id) = arg_id(s, &a, 0) else { return };
+            let deep = a.get(1).boolean_value(s);
+            let mut doc = st.doc.borrow_mut();
+            let clone = match doc.get_node(id).map(|n| n.data.clone()) {
+                None => return,
+                Some(_) if deep => doc.mutate().deep_clone_node(id),
+                Some(NodeData::Element(el)) => {
+                    let attrs = el.attrs().to_vec();
+                    doc.mutate().create_element(el.name.clone(), attrs)
+                }
+                Some(NodeData::Text(t)) => doc.mutate().create_text_node(&t.content),
+                Some(NodeData::Comment { contents }) => doc.mutate().create_comment_node(&contents),
+                Some(_) => return,
+            };
+            drop(doc);
+            rv.set(v8::Number::new(s, id_js(clone)).into());
+        },
+        "ns" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let ns = arg_id(s, &a, 0).and_then(|id| Some(st.doc.borrow().get_node(id)?.element_data()?.name.ns.to_string()));
+            ret_str(s, &mut rv, &ns.unwrap_or_default());
+        },
+        "viewportScroll" => |s: &mut v8::PinScope, _a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let p = st.doc.borrow().viewport_scroll();
+            let elems: Vec<v8::Local<v8::Value>> = vec![v8::Number::new(s, p.x).into(), v8::Number::new(s, p.y).into()];
+            rv.set(v8::Array::new_with_elements(s, &elems).into());
+        },
         "byId" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
             let st = state(s);
             let key = arg_str(s, &a, 0);
@@ -526,7 +1075,9 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let st = state(s);
             let name = arg_id(s, &a, 0).and_then(|id| {
                 let doc = st.doc.borrow();
-                Some(doc.get_node(id)?.element_data()?.name.local.to_ascii_uppercase())
+                let name = &doc.get_node(id)?.element_data()?.name;
+                // HTML elements report upper case; SVG/MathML keep their case (`svg`, `foreignObject`).
+                Some(if name.ns == ns!(html) { name.local.to_ascii_uppercase().to_string() } else { name.local.to_string() })
             });
             ret_str(s, &mut rv, &name.unwrap_or_default());
         },

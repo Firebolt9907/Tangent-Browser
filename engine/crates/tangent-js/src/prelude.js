@@ -17,7 +17,7 @@
     let w = wrappers.get(id);
     if (w) return w;
     switch (tg.nodeType(id)) {
-      case 1: w = new Element(ID, id); break;
+      case 1: w = new (elementClass(id))(ID, id); break;
       case 3: w = new Text(ID, id); break;
       case 9: w = new Document(ID, id); break;
       case 8: w = new Comment(ID, id); break;
@@ -55,7 +55,7 @@
 
   // Unqualified calls (`addEventListener('load', f)` in page script) arrive with `this` undefined
   // because the prelude is strict; browsers treat those as the window.
-  const keyOf = (t) => (t == null || t === global ? 'window' : t[ID]);
+  const keyOf = (t) => (t == null || t === global ? 'window' : (t[ID] ?? t)); // non-node targets key by identity
   class EventTarget {
     addEventListener(type, fn, opts) {
       if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
@@ -119,7 +119,12 @@
   class Node extends EventTarget {
     constructor(key, id) {
       super();
-      if (key !== ID) throw new TypeError('Illegal constructor');
+      if (key !== ID) {
+        // `new MyElement()` / an upgrade: custom element constructors call super() with no key.
+        id = customElementConstructing(new.target);
+        if (id === -1) throw new TypeError('Illegal constructor');
+        wrappers.set(id, this);
+      }
       Object.defineProperty(this, ID, { value: id });
     }
     get nodeType() { return tg.nodeType(this[ID]); }
@@ -133,30 +138,38 @@
     get ownerDocument() { return document; }
     get isConnected() { let n = this; while (n.parentNode) n = n.parentNode; return n === document; }
     get textContent() { return tg.text(this[ID]); }
-    set textContent(v) { tg.setText(this[ID], v == null ? '' : String(v)); }
+    set textContent(v) {
+      tg.setText(this[ID], v == null ? '' : String(v));
+      mutationRecord(this instanceof CharacterData ? 'characterData' : 'childList', this);
+    }
     get nodeValue() { return this instanceof CharacterData ? this.data : null; }
+    set nodeValue(v) { if (this instanceof CharacterData) this.data = v == null ? '' : String(v); }
     hasChildNodes() { return tg.children(this[ID]).length > 0; }
     contains(other) { for (let n = other; n; n = n.parentNode) if (n === this) return true; return false; }
     appendChild(child) { return this.insertBefore(child, null); }
     insertBefore(child, ref) {
       if (child instanceof DocumentFragment) {
-        for (const c of child._nodes.splice(0)) this.insertBefore(c, ref);
+        for (const c of child.childNodes) this.insertBefore(c, ref);
         return child;
       }
       if (child.contains(this)) throw new DOMException('The new child is an ancestor of the parent', 'HierarchyRequestError');
+      const oldParent = child.parentNode;
+      if (oldParent) nodeRemoved(oldParent, child);
       tg.insertBefore(this[ID], idOf(child), ref ? idOf(ref) : -1);
+      nodeInserted(this, child);
       return child;
     }
     removeChild(child) {
       if (child.parentNode !== this) throw new DOMException('The node to be removed is not a child of this node', 'NotFoundError');
       tg.remove(idOf(child));
+      nodeRemoved(this, child);
       return child;
     }
     replaceChild(newChild, oldChild) {
       this.insertBefore(newChild, oldChild);
       return this.removeChild(oldChild);
     }
-    remove() { if (this.parentNode) tg.remove(this[ID]); }
+    remove() { const p = this.parentNode; if (p) { tg.remove(this[ID]); nodeRemoved(p, this); } }
     append(...nodes) { for (const n of nodes) this.appendChild(typeof n === 'string' ? document.createTextNode(n) : n); }
     prepend(...nodes) { const first = this.firstChild; for (const n of nodes) this.insertBefore(typeof n === 'string' ? document.createTextNode(n) : n, first); }
   }
@@ -172,7 +185,7 @@
 
   class CharacterData extends Node {
     get data() { return tg.text(this[ID]); }
-    set data(v) { tg.setText(this[ID], String(v)); }
+    set data(v) { tg.setText(this[ID], String(v)); mutationRecord('characterData', this); }
     get length() { return this.data.length; }
   }
   class Text extends CharacterData { get nodeName() { return '#text'; } }
@@ -225,8 +238,18 @@
     getAttributeNames() { return tg.attrNames(this[ID]); }
     hasAttribute(n) { return tg.getAttr(this[ID], String(n)) !== null; }
     hasAttributes() { return tg.attrNames(this[ID]).length > 0; }
-    setAttribute(n, v) { tg.setAttr(this[ID], String(n), String(v)); }
-    removeAttribute(n) { tg.removeAttr(this[ID], String(n)); }
+    setAttribute(n, v) {
+      const name = String(n).toLowerCase();
+      const old = attributeObserved(this, name) ? this.getAttribute(name) : undefined;
+      tg.setAttr(this[ID], String(n), String(v));
+      if (old !== undefined) attributeChanged(this, name, old, String(v));
+    }
+    removeAttribute(n) {
+      const name = String(n).toLowerCase();
+      const old = attributeObserved(this, name) ? this.getAttribute(name) : undefined;
+      tg.removeAttr(this[ID], String(n));
+      if (old !== undefined && old !== null) attributeChanged(this, name, old, null);
+    }
     toggleAttribute(n, force) {
       const has = this.hasAttribute(n);
       const want = force === undefined ? !has : !!force;
@@ -240,7 +263,13 @@
     get nextElementSibling() { let n = this.nextSibling; while (n && !(n instanceof Element)) n = n.nextSibling; return n; }
     get previousElementSibling() { let n = this.previousSibling; while (n && !(n instanceof Element)) n = n.previousSibling; return n; }
     get innerHTML() { return tg.getHTML(this[ID], false); }
-    set innerHTML(v) { tg.setHTML(this[ID], String(v)); }
+    set innerHTML(v) {
+      tg.setHTML(this[ID], String(v));
+      // Scripts created by innerHTML never run (HTML spec); custom elements inside are upgraded.
+      for (const s of this.querySelectorAll('script')) startedScripts.add(s);
+      subtreeConnected(this);
+      mutationRecord('childList', this);
+    }
     get outerHTML() { return tg.getHTML(this[ID], true); }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
@@ -321,11 +350,19 @@
   });
 
 
+  // A fragment is backed by a real detached container node, so its children have real
+  // parent/sibling links (frameworks walk fragments with firstChild/nextSibling).
   class DocumentFragment extends Node {
-    constructor() { super(ID, -1); this._nodes = []; }
+    constructor() { const id = tg.create('tangent-fragment'); super(ID, id); wrappers.set(id, this); }
     get nodeType() { return 11; }
-    appendChild(n) { this._nodes.push(n); return n; }
-    get childNodes() { return Object.freeze(this._nodes.slice()); }
+    get nodeName() { return '#document-fragment'; }
+    get children() { return Object.freeze(this.childNodes.filter((n) => n instanceof Element)); }
+    get firstElementChild() { return this.children[0] ?? null; }
+    get lastElementChild() { const c = this.children; return c[c.length - 1] ?? null; }
+    get childElementCount() { return this.children.length; }
+    querySelector(sel) { return wrap(tg.query(this[ID], String(sel))[0] ?? -1); }
+    querySelectorAll(sel) { return toList(tg.query(this[ID], String(sel))); }
+    getElementById(id) { return this.querySelector('#' + CSS.escape(String(id))); }
   }
 
   class Document extends Node {
@@ -362,6 +399,7 @@
     get links() { return this.querySelectorAll('a[href], area[href]'); }
     get forms() { return this.querySelectorAll('form'); }
     get URL() { return location.href; }
+    get location() { return location; }
     get defaultView() { return global; }
     getElementById(id) { return wrap(tg.byId(String(id))); }
     querySelector(sel) { return wrap(tg.query(-1, String(sel))[0] ?? -1); }
@@ -429,16 +467,18 @@
   const console = {};
   for (const level of ['log', 'info', 'warn', 'error', 'debug']) console[level] = (...a) => tg.log(level, fmt(a));
 
+  let urlOverride = null; // history.pushState/replaceState (same-origin only)
+  const pageUrl = () => urlOverride ?? tg.url();
   const location = Object.freeze({
-    get href() { return tg.url(); },
-    get protocol() { return new URL(tg.url()).protocol; },
-    get host() { return new URL(tg.url()).host; },
-    get hostname() { return new URL(tg.url()).hostname; },
-    get pathname() { return new URL(tg.url()).pathname; },
-    get search() { return new URL(tg.url()).search; },
-    get hash() { return new URL(tg.url()).hash; },
-    get origin() { return new URL(tg.url()).origin; },
-    toString() { return tg.url(); },
+    get href() { return pageUrl(); },
+    get protocol() { return new URL(pageUrl()).protocol; },
+    get host() { return new URL(pageUrl()).host; },
+    get hostname() { return new URL(pageUrl()).hostname; },
+    get pathname() { return new URL(pageUrl()).pathname; },
+    get search() { return new URL(pageUrl()).search; },
+    get hash() { return new URL(pageUrl()).hash; },
+    get origin() { return new URL(pageUrl()).origin; },
+    toString() { return pageUrl(); },
   });
 
   const URL_FIELDS = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
@@ -549,6 +589,7 @@
   }
 
   const CSS = { escape: (s) => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, (c) => '\\' + c) };
+  /*@WEB_APIS@*/
   Object.setPrototypeOf(global, EventTarget.prototype);
   const defs = {
     window: global, self: global, document, console, location, CSS,
@@ -578,18 +619,20 @@
     cancelAnimationFrame: (id) => { timers.delete(id); },
     alert: (m) => tg.log('info', 'alert: ' + String(m)),
     URL, URLSearchParams,
-    Node, Element, HTMLElement: Element, Text, Comment, CharacterData, Document, HTMLDocument: Document,
+    Node, Element, Text, Comment, CharacterData, Document, HTMLDocument: Document,
     DocumentFragment, EventTarget, Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, DOMException, DOMTokenList,
   };
   // Copy descriptors, not values: getters (innerWidth, devicePixelRatio, …) must stay live.
-  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(defs))) {
+  for (const [k, d] of Object.entries({ ...Object.getOwnPropertyDescriptors(defs), ...Object.getOwnPropertyDescriptors(webDefs) })) {
     Object.defineProperty(global, k, d.get
       ? { get: d.get, configurable: true, enumerable: false }
       : { value: d.value, writable: true, configurable: true, enumerable: false });
   }
 
   // Host hooks: called only by the engine, never reachable from page script.
+  for (const s of document.querySelectorAll('script')) startedScripts.add(s); // the host runs these
   return Object.freeze({
+    ...webHooks,
     dispatch(id, type) {
       const target = wrap(id);
       if (!target) return false;

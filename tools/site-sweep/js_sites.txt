@@ -1,0 +1,26 @@
+# Client-rendered (JavaScript-built) sites: little or no content in the HTML itself.
+https://todomvc.com/examples/react/dist/
+https://todomvc.com/examples/vue/dist/
+https://todomvc.com/examples/preact/dist/
+https://todomvc.com/examples/svelte/dist/
+https://todomvc.com/examples/angular/dist/browser/
+https://todomvc.com/examples/lit/dist/
+https://www.pinterest.com/
+https://x.com/
+https://www.reddit.com/
+https://www.youtube.com/
+https://www.instagram.com/
+https://www.tiktok.com/
+https://open.spotify.com/
+https://www.airbnb.com/
+https://www.twitch.tv/
+https://www.netflix.com/
+https://react.dev/
+https://vuejs.org/
+https://svelte.dev/
+https://www.duolingo.com/
+https://www.notion.com/
+https://www.figma.com/
+https://discord.com/
+https://www.canva.com/
+https://www.wikipedia.org/

@@ -387,8 +387,22 @@
     get currentScript() { return currentScript; }
     // No cookie jar yet (SECURITY.md): reads are empty, writes are dropped. Present so the very
     // common `document.cookie.match(...)` / `split(';')` does not throw.
-    get cookie() { return ''; }
-    set cookie(_v) {}
+    // The browser process owns the cookie jar: reads come from its view of this document's
+    // non-HttpOnly cookies; writes go to it (it applies the cookie rules), with the view updated
+    // optimistically so a write is visible to the next read.
+    get cookie() { return tg.cookieGet(); }
+    set cookie(v) {
+      const str = String(v);
+      tg.hostEvent('cookie', str);
+      const first = str.split(';')[0];
+      const eq = first.indexOf('=');
+      const name = (eq < 0 ? '' : first.slice(0, eq)).trim(), value = (eq < 0 ? first : first.slice(eq + 1)).trim();
+      const attrs = str.toLowerCase();
+      const expired = /max-age\s*=\s*(-\d+|0)\b/.test(attrs) || (/expires\s*=([^;]+)/.exec(attrs) && Date.parse(/expires\s*=([^;]+)/.exec(attrs)[1]) < Date.now());
+      const jar = tg.cookieGet().split(';').map((c) => c.trim()).filter(Boolean).filter((c) => c.split('=')[0].trim() !== name);
+      if (!expired && !/;\s*httponly/.test(attrs)) jar.push(name ? `${name}=${value}` : value);
+      tg.cookieSetLocal(jar.join('; '));
+    }
     get referrer() { return ''; }
     get visibilityState() { return 'visible'; }
     get hidden() { return false; }

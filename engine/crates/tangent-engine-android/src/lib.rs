@@ -48,14 +48,19 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
     scale: jfloat,
     assets: JObject,
     host_fetched: jboolean,
+    cookies: JString,
+    local_storage: JString,
 ) -> jlong {
     install_panic_hook();
     let html = opt_string(&mut env, &html).unwrap_or_default();
     let base = opt_string(&mut env, &base_url);
+    let cookies = opt_string(&mut env, &cookies).unwrap_or_default();
+    let local_storage = opt_string(&mut env, &local_storage).unwrap_or_default();
     let vp = ViewportSize::new(width.max(1) as u32, height.max(1) as u32, scale);
     let page = if host_fetched != JNI_FALSE {
-        // Network page: subresources are brokered by the browser process (take/deliver below).
-        Page::load_html_host_fetched(&html, base.as_deref(), vp)
+        // Network page: subresources are brokered by the browser process (take/deliver below);
+        // the browser's cookie view and localStorage snapshot apply before any script runs.
+        Page::load_html_host_fetched_ctx(&html, base.as_deref(), vp, &cookies, &local_storage)
     } else {
         let loader = asset_loader::new(&mut env, &assets);
         Page::load_html_with(&html, base.as_deref(), vp, loader)
@@ -79,7 +84,7 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
 }
 
 /// Script requests (fetch/XHR, inserted scripts, modules), one record per request:
-/// `id US method US url US mode US destination US headers US base64(body)` with records separated
+/// `id US method US url US mode US destination US headers US base64(body) US credentials` with records separated
 /// by RS (0x1E), fields by US (0x1F), and headers as `name GS value` pairs separated by FS (0x1C).
 /// The browser-process broker parses this and applies CORS / private-network policy.
 #[unsafe(no_mangle)]
@@ -96,11 +101,40 @@ pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_Tange
         .iter()
         .map(|r| {
             let headers: Vec<String> = r.headers.iter().map(|(k, v)| format!("{}\u{1d}{}", clean(k), clean(v))).collect();
-            [r.id.to_string(), r.method.clone(), clean(&r.url), r.mode.to_owned(), r.destination.to_owned(), headers.join("\u{1c}"), base64(&r.body)]
+            [r.id.to_string(), r.method.clone(), clean(&r.url), r.mode.to_owned(), r.destination.to_owned(), headers.join("\u{1c}"), base64(&r.body), r.credentials.clone()]
                 .join("\u{1f}")
         })
         .collect();
     new_jstring(&mut env, Some(records.join("\u{1e}")))
+}
+
+/// Events from page script for the browser process: records `kind US data`, separated by RS.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeTakeHostEvents(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let events = unsafe { page(handle) }.take_host_events();
+    if events.is_empty() {
+        return std::ptr::null_mut();
+    }
+    let s = events.iter().map(|(k, d)| format!("{}\u{1f}{}", clean(k), d.replace(['\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}");
+    new_jstring(&mut env, Some(s))
+}
+
+/// A message from the browser process to page script (cookie view refresh, WebSocket events).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_firebolt9907_tangentbrowser_engine_tangent_TangentNative_nativeHostMessage(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    kind: JString,
+    data: JString,
+) {
+    let kind = opt_string(&mut env, &kind).unwrap_or_default();
+    let data = opt_string(&mut env, &data).unwrap_or_default();
+    unsafe { page(handle) }.host_message(&kind, &data);
 }
 
 /// Strip the separator control characters from a field (they cannot occur in valid URLs/headers).

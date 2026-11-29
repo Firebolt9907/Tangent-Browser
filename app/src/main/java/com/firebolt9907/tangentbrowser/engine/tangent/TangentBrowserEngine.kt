@@ -29,7 +29,7 @@ class TangentBrowserEngine(context: Context) : BrowserEngine {
 
     val isAvailable: Boolean get() = TangentEngineAvailability.isAvailable(appContext)
 
-    override fun createPage(private: Boolean): EnginePage = TangentEnginePage(appContext.assets, renderer, fetcher, private)
+    override fun createPage(private: Boolean): EnginePage = TangentEnginePage(appContext.assets, renderer, fetcher, private, TangentWebData.get(appContext))
 
     override fun createView(context: Context): EnginePageView = TangentPageView(context, renderer)
 

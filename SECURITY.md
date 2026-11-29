@@ -54,8 +54,17 @@ What keeps it safe *now* is scope, not sandboxing:
   currently **disabled** (rusty_v8 defaults) — must be enabled before untrusted script is allowed.
 - **Network only through the browser-process broker** (`TangentFetcher`): the renderer asks, the
   browser decides (http/https only, no URL credentials, every redirect re-checked, size-capped) and
-  passes back a read-only fd. **No cookies, no auth headers, no storage** — requests carry no user
-  credentials, so there is no CSRF or credential-exfiltration surface yet. Known gap: a compromised
+  passes back a read-only fd.
+- **Cookies and storage live in the browser process** (`TangentCookieJar`, `TangentLocalStorage`,
+  separate from Gecko's). **First-party only**: a cookie is stored or sent only when the request's
+  site (eTLD+1, Mozilla's public suffix list) equals the top-level document's site — third-party
+  cookies are blocked outright. RFC 6265bis rules (host-only/Domain, Path, Secure, HttpOnly,
+  SameSite, `__Secure-`/`__Host-`, public-suffix Domain rejected). The renderer never holds the
+  jar: it gets a `document.cookie` view *without HttpOnly cookies* and asks the browser to write
+  (script cannot create or overwrite HttpOnly cookies). fetch/XHR follow the credentials mode;
+  credentialed cross-origin reads need `Access-Control-Allow-Origin: <exact origin>` and
+  `Access-Control-Allow-Credentials: true`. `localStorage` is per origin, 5 MB, persisted by the
+  browser process. Private pages use in-memory jars/stores. Known gap: a compromised
   renderer can make the broker fetch arbitrary public http(s) URLs, though it cannot attach credentials.
 - **Script networking (fetch/XHR, inserted scripts, ES modules)** goes through the same broker with
   the web's fetch security rules applied in the browser process, *before* any response bytes reach

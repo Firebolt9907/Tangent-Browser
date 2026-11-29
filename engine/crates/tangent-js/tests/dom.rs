@@ -234,9 +234,23 @@ fn viewport_and_match_media() {
 }
 
 #[test]
-fn document_cookie_is_empty_and_writes_are_dropped() {
+fn document_cookie_view_and_writes_go_to_the_embedder() {
     let (_d, mut h) = page("<html><body></body></html>");
-    assert_eq!(eval(&mut h, "document.cookie = 'a=1'; String(document.cookie.match(/a=1/))"), "null");
+    h.set_page_context("sid=abc", r#"{"saved":"1"}"#);
+    assert_eq!(eval(&mut h, "document.cookie"), "sid=abc");
+    eval(&mut h, "document.cookie = 'theme=dark; Path=/'; document.cookie = 'sid=; Max-Age=0'; document.cookie = 'h=1; HttpOnly'");
+    assert_eq!(eval(&mut h, "document.cookie"), "theme=dark", "optimistic view: set, deleted, HttpOnly ignored");
+    let ev = h.take_host_events();
+    assert_eq!(ev.iter().filter(|(k, _)| k == "cookie").count(), 3, "every write is reported; the browser applies the rules");
+    // localStorage is seeded from the embedder and writes are reported.
+    assert_eq!(eval(&mut h, "localStorage.getItem('saved') + ',' + localStorage.length"), "1,1");
+    eval(&mut h, "localStorage.setItem('k', 'v'); history.pushState(null, '', '/route')");
+    let ev = h.take_host_events();
+    assert!(ev.contains(&("storage".into(), r#"{"op":"set","k":"k","v":"v"}"#.into())), "{ev:?}");
+    assert!(ev.contains(&("url".into(), "https://example.test/route".into())), "{ev:?}");
+    // The browser's view replaces the optimistic one.
+    h.host_message("cookies", "a=1");
+    assert_eq!(eval(&mut h, "document.cookie"), "a=1");
     assert_eq!(eval(&mut h, "document.visibilityState + ',' + document.hidden + ',' + document.domain"), "visible,false,example.test");
 }
 

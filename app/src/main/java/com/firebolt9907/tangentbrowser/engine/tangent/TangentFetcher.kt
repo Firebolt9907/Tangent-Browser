@@ -28,13 +28,13 @@ internal class TangentFetcher(context: Context) {
      * [initiatorUrl]: the document requesting a subresource, or null for a top-level navigation
      * (the user's choice). A public document's subresources may not reach private addresses.
      */
-    fun fetch(url: String, initiatorUrl: String? = null, onProgress: ((Long, Long) -> Unit)? = null, onDone: (Result<Response>) -> Unit) {
-        pool.execute { onDone(runCatching { fetchBlocking(url, initiatorUrl, onProgress) }) }
+    fun fetch(url: String, initiatorUrl: String? = null, cookies: TangentCookieJar? = null, onProgress: ((Long, Long) -> Unit)? = null, onDone: (Result<Response>) -> Unit) {
+        pool.execute { onDone(runCatching { fetchBlocking(url, initiatorUrl, cookies, onProgress) }) }
     }
 
     /** Perform a script request (fetch/XHR/module/inserted script) with its security policy. */
-    fun fetchForScript(req: TangentScriptFetch.Request, initiatorUrl: String, onDone: (Result<TangentScriptFetch.Response>) -> Unit) {
-        pool.execute { onDone(runCatching { TangentScriptFetch.perform(req, initiatorUrl, dir) }) }
+    fun fetchForScript(req: TangentScriptFetch.Request, initiatorUrl: String, jar: TangentCookieJar?, onDone: (Result<TangentScriptFetch.Response>) -> Unit) {
+        pool.execute { onDone(runCatching { TangentScriptFetch.perform(req, initiatorUrl, dir, jar) }) }
     }
 
     /**
@@ -64,7 +64,9 @@ internal class TangentFetcher(context: Context) {
             code == 202 && conn.contentLengthLong in 0..16_384 || // AWS WAF / Akamai interstitials
             conn.getHeaderField("cf-mitigated").equals("challenge", ignoreCase = true)
 
-    private fun fetchBlocking(start: String, initiatorUrl: String?, onProgress: ((Long, Long) -> Unit)?): Response {
+    /** Cookies: a navigation ([initiatorUrl] null) is first-party to its own site at every hop;
+     *  a subresource is first-party only to its document's site. */
+    private fun fetchBlocking(start: String, initiatorUrl: String?, jar: TangentCookieJar?, onProgress: ((Long, Long) -> Unit)?): Response {
         val guardPrivate = initiatorUrl != null && !TangentScriptFetch.hostIsPrivate(initiatorUrl)
         var url = start
         var retriedWithChrome = false
@@ -80,12 +82,14 @@ internal class TangentFetcher(context: Context) {
                 connectTimeout = 15_000
                 readTimeout = 30_000
                 setRequestProperty("User-Agent", if (chrome) CHROME_USER_AGENT else USER_AGENT)
+                jar?.header(url, initiatorUrl ?: url)?.let { setRequestProperty("Cookie", it) }
                 setRequestProperty("Accept-Language", java.util.Locale.getDefault().toLanguageTag() + ",en;q=0.8")
                 setRequestProperty("Accept", "text/html,application/xhtml+xml,image/avif,image/webp,image/png,image/*,text/css,*/*;q=0.8")
                 useCaches = false
             }
             try {
                 val code = conn.responseCode
+                if (jar != null) storeCookies(conn, jar, url, initiatorUrl ?: url)
                 if (code in 300..399) {
                     val loc = conn.getHeaderField("Location") ?: throw IOException("HTTP $code without Location")
                     url = URL(URL(url), loc).toString()
@@ -151,6 +155,17 @@ internal class TangentFetcher(context: Context) {
             ?.let { runCatching { Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8
 
     companion object {
+        /** Store every Set-Cookie of a response in [jar] (the jar applies first-party/SameSite rules). */
+        fun storeCookies(conn: HttpURLConnection, jar: TangentCookieJar, url: String, topLevelUrl: String): Boolean {
+            var any = false
+            for ((k, values) in conn.headerFields) {
+                if (k != null && k.equals("set-cookie", ignoreCase = true)) {
+                    for (v in values) { jar.set(url, v, topLevelUrl); any = true }
+                }
+            }
+            return any
+        }
+
         const val MAX_BYTES = 32L * 1024 * 1024 // matches the renderer's cap
         const val MAX_REDIRECTS = 10
         const val PROGRESS_STEP = 128L * 1024

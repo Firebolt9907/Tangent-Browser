@@ -32,6 +32,8 @@ pub struct NetRequest {
     pub mode: &'static str,
     /// `fetch` (fetch/XHR), `script` (classic script element) or `module`.
     pub destination: &'static str,
+    /// Fetch credentials mode: `omit`, `same-origin` or `include` (cookies, first-party only).
+    pub credentials: String,
 }
 
 /// A response to a [`NetRequest`].
@@ -80,6 +82,10 @@ impl Net {
     }
 
     pub fn request_full(&mut self, method: &str, url: &str, headers: Vec<(String, String)>, body: Vec<u8>, kind: NetKind) -> u32 {
+        self.request_with_credentials(method, url, headers, body, kind, None)
+    }
+
+    pub fn request_with_credentials(&mut self, method: &str, url: &str, headers: Vec<(String, String)>, body: Vec<u8>, kind: NetKind, credentials: Option<&str>) -> u32 {
         self.next_id += 1;
         let id = self.next_id;
         let (mode, destination) = match &kind {
@@ -88,7 +94,12 @@ impl Net {
             NetKind::Module(_) => ("cors", "module"),
         };
         let headers = headers.into_iter().filter(|(k, _)| !is_forbidden_request_header(k)).collect();
-        self.queue.push(NetRequest { id, method: method.to_ascii_uppercase(), url: url.to_owned(), headers, body, mode, destination });
+        let credentials = match credentials {
+            Some(c @ ("omit" | "same-origin" | "include")) => c.to_owned(),
+            _ if destination == "script" => "include".to_owned(), // classic scripts: no-cors, credentialed
+            _ => "same-origin".to_owned(),
+        };
+        self.queue.push(NetRequest { id, method: method.to_ascii_uppercase(), url: url.to_owned(), headers, body, mode, destination, credentials });
         self.kinds.insert(id, kind);
         id
     }

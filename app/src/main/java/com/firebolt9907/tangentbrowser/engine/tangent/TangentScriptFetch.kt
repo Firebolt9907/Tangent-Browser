@@ -29,9 +29,11 @@ internal object TangentScriptFetch {
         val destination: String,
         val headers: List<Pair<String, String>>,
         val body: ByteArray,
+        /** Fetch credentials mode: omit | same-origin | include. */
+        val credentials: String = "same-origin",
     )
 
-    class Response(val status: Int, val headers: List<Pair<String, String>>, val body: File?, val finalUrl: String)
+    class Response(val status: Int, val headers: List<Pair<String, String>>, val body: File?, val finalUrl: String, val cookiesChanged: Boolean = false)
 
     /** Parse one record from TangentNative.nativeTakeScriptRequests (fields US, headers FS/GS). */
     fun parse(record: String, requestId: Long): Request? {
@@ -42,7 +44,7 @@ internal object TangentScriptFetch {
             if (i <= 0) null else p.substring(0, i) to p.substring(i + 1)
         }
         val body = runCatching { java.util.Base64.getDecoder().decode(f[6]) }.getOrNull() ?: return null
-        return Request(requestId, f[1].uppercase(), f[2], f[3], f[4], headers, body)
+        return Request(requestId, f[1].uppercase(), f[2], f[3], f[4], headers, body, f.getOrNull(7)?.takeIf { it in setOf("omit", "same-origin", "include") } ?: "same-origin")
     }
 
     private val SAFE_METHODS = setOf("GET", "HEAD", "POST")
@@ -84,7 +86,8 @@ internal object TangentScriptFetch {
      * Perform [req] for a document at [initiatorUrl]. Throws [IOException] with a message the page
      * sees as a network error (never the response body) when policy refuses it.
      */
-    fun perform(req: Request, initiatorUrl: String, dir: File): Response {
+    fun perform(req: Request, initiatorUrl: String, dir: File, jar: TangentCookieJar? = null): Response {
+        var cookiesChanged = false
         check(req.method in SUPPORTED_METHODS) { "Unsupported method ${req.method}" }
         val pageOrigin = origin(initiatorUrl) ?: throw IOException("Request from an opaque origin")
         val initiatorPrivate = hostIsPrivate(initiatorUrl)
@@ -106,6 +109,9 @@ internal object TangentScriptFetch {
                 setRequestProperty("User-Agent", TangentFetcher.USER_AGENT)
                 if (crossOrigin || method != "GET") setRequestProperty("Origin", pageOrigin)
                 for ((k, v) in headers) addRequestProperty(k, v)
+                if (jar != null && sendsCredentials(req.credentials, crossOrigin)) {
+                    jar.header(url, initiatorUrl)?.let { setRequestProperty("Cookie", it) }
+                }
                 if (body != null) {
                     doOutput = true
                     setFixedLengthStreamingMode(body!!.size)
@@ -114,6 +120,9 @@ internal object TangentScriptFetch {
             try {
                 body?.let { b -> conn.outputStream.use { it.write(b) } }
                 val code = conn.responseCode
+                if (jar != null && sendsCredentials(req.credentials, crossOrigin)) {
+                    cookiesChanged = TangentFetcher.storeCookies(conn, jar, url, initiatorUrl) || cookiesChanged
+                }
                 if (code in 300..399 && conn.getHeaderField("Location") != null) {
                     url = URL(URL(url), conn.getHeaderField("Location")).toString()
                     if (code == 303 || ((code == 301 || code == 302) && method == "POST")) { method = "GET"; body = null }
@@ -123,7 +132,13 @@ internal object TangentScriptFetch {
                 val all = conn.headerFields.filterKeys { it != null }.flatMap { (k, vs) -> vs.map { k!!.lowercase() to it } }
                 if (req.mode == "cors" && crossOrigin) {
                     val allow = conn.getHeaderField("Access-Control-Allow-Origin")?.trim()
-                    if (allow != "*" && allow != pageOrigin) throw IOException("Blocked by CORS policy: no matching Access-Control-Allow-Origin")
+                    if (req.credentials == "include") {
+                        // Credentialed CORS: exact origin and an explicit opt-in (no wildcard).
+                        if (allow != pageOrigin) throw IOException("Blocked by CORS policy: credentialed request needs Access-Control-Allow-Origin: $pageOrigin")
+                        if (conn.getHeaderField("Access-Control-Allow-Credentials")?.trim() != "true") throw IOException("Blocked by CORS policy: Access-Control-Allow-Credentials is not 'true'")
+                    } else if (allow != "*" && allow != pageOrigin) {
+                        throw IOException("Blocked by CORS policy: no matching Access-Control-Allow-Origin")
+                    }
                 }
                 val exposed = if (req.mode == "cors" && crossOrigin) {
                     val extra = conn.getHeaderField("Access-Control-Expose-Headers").orEmpty().split(',').map { it.trim().lowercase() }.toSet()
@@ -157,13 +172,15 @@ internal object TangentScriptFetch {
                         out.delete(); throw e
                     }
                 }
-                return Response(code, exposed, out, url)
+                return Response(code, exposed, out, url, cookiesChanged)
             } finally {
                 conn.disconnect()
             }
         }
         throw IOException("Too many redirects")
     }
+
+    private fun sendsCredentials(mode: String, crossOrigin: Boolean) = mode == "include" || (mode == "same-origin" && !crossOrigin)
 
     private fun isSimple(method: String, headers: List<Pair<String, String>>): Boolean =
         method in SAFE_METHODS && headers.all { (k, v) ->

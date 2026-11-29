@@ -20,7 +20,11 @@ internal class TangentEnginePage(
     private val renderer: TangentRendererConnection,
     private val fetcher: TangentFetcher,
     override val isPrivate: Boolean,
+    private val webData: TangentWebData,
 ) : EnginePage {
+    /** Cookies and localStorage live in the browser process; private pages use in-memory ones. */
+    private val jar get() = webData.cookies(isPrivate)
+    private val storage get() = webData.storage(isPrivate)
     override val id: String = UUID.randomUUID().toString()
     val pageId: Int = renderer.newPageId()
     override var navigationState = NavigationState()
@@ -74,7 +78,7 @@ internal class TangentEnginePage(
                 renderer.postMain { deliver(requestId, null, "Blocked by policy") }
                 return
             }
-            fetcher.fetch(target, initiatorUrl = history.current?.url) { result ->
+            fetcher.fetch(target, initiatorUrl = history.current?.url, cookies = jar) { result ->
                 val pfd = result.getOrNull()?.let { r ->
                     try {
                         android.os.ParcelFileDescriptor.open(r.file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
@@ -96,7 +100,7 @@ internal class TangentEnginePage(
                 if (pendingResources.add(requestId)) resourcesRequested++
                 publishProgress()
                 val initiator = history.current?.url ?: "about:blank"
-                fetcher.fetchForScript(req, initiator) { result ->
+                fetcher.fetchForScript(req, initiator, jar) { result ->
                     val r = result.getOrNull()
                     val pfd = r?.body?.let { f ->
                         try {
@@ -105,7 +109,30 @@ internal class TangentEnginePage(
                             f.delete() // the open fd keeps the bytes; nothing lingers on disk
                         }
                     }
-                    renderer.postMain { deliverFetch(requestId, r, pfd, result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }) }
+                    renderer.postMain {
+                        // Cookies set by the response are visible to script before it sees the response
+                        // (oneway calls on one binder are delivered in order).
+                        if (r?.cookiesChanged == true && !closed) pushCookieView()
+                        deliverFetch(requestId, r, pfd, result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName })
+                    }
+                }
+            }
+        }
+        override fun onPageEvents(records: String?) = renderer.postMain {
+            if (closed || records == null) return@postMain
+            val docUrl = history.current?.url ?: return@postMain
+            for (rec in records.split('\u001e')) {
+                val kind = rec.substringBefore('\u001f')
+                val data = rec.substringAfter('\u001f', "")
+                when (kind) {
+                    // history.pushState/replaceState: the address bar follows the app's route
+                    // (same-origin, enforced again here since the renderer is untrusted).
+                    "url" -> if (TangentWebData.originOf(data) == TangentWebData.originOf(docUrl)) {
+                        history.replace(data)
+                        publish(navigationState.title)
+                    }
+                    "cookie" -> jar.set(docUrl, data, docUrl, fromScript = true)
+                    "storage" -> TangentWebData.originOf(docUrl)?.let { storage.apply(it, data) }
                 }
             }
         }
@@ -172,6 +199,12 @@ internal class TangentEnginePage(
 
     fun trimMemory(level: Int) = renderer.call { it.trimMemory(level) }
 
+    private fun pushCookieView() {
+        val url = history.current?.url ?: return
+        val view = jar.scriptView(url)
+        renderer.call { it.hostMessage(pageId, "cookies", view) }
+    }
+
     private fun deliverFetch(requestId: Long, r: TangentScriptFetch.Response?, pfd: android.os.ParcelFileDescriptor?, error: String?) {
         if (closed) { pfd?.close(); return }
         if (pendingResources.remove(requestId)) {
@@ -207,7 +240,7 @@ internal class TangentEnginePage(
         when (val d = TangentUrlPolicy.decide(url)) {
             is TangentUrlPolicy.Decision.Network -> {
                 setLoading(url)
-                fetcher.fetch(d.url, onProgress = { got, total ->
+                fetcher.fetch(d.url, cookies = jar, onProgress = { got, total ->
                     renderer.postMain { if (!closed && seq == navigationSeq) downloadProgress(got, total) }
                 }) { result ->
                     val doc = result.mapCatching { r ->
@@ -275,8 +308,11 @@ internal class TangentEnginePage(
             observers.forEach { it.onLoadError(baseUrl ?: "about:blank", "Could not hand the page to the renderer: ${e.message}") }
             return
         }
+        // The browser-owned page context: document.cookie view and this origin's localStorage.
+        val cookies = if (hostFetched && baseUrl != null) jar.scriptView(baseUrl) else ""
+        val local = if (hostFetched && baseUrl != null) TangentWebData.originOf(baseUrl)?.let { storage.snapshot(it) } ?: "{}" else "{}"
         renderer.call { r ->
-            try { r.loadDocument(pageId, pfd, baseUrl, hostFetched) } finally { pfd.close() }
+            try { r.loadDocument(pageId, pfd, baseUrl, hostFetched, cookies, local) } finally { pfd.close() }
         }
     }
 

@@ -43,9 +43,13 @@ internal class RendererPage(
     private var lastFrameNanos = 0L
     private val timerRunnable = Runnable { runTimers() }
 
-    fun load(html: String, baseUrl: String?, hostFetched: Boolean) {
+    private var cookies = ""
+    private var localStorage = ""
+
+    fun load(html: String, baseUrl: String?, hostFetched: Boolean, cookies: String = "", localStorage: String = "") {
         destroyNative()
         lastHtml = html; lastBase = baseUrl; this.hostFetched = hostFetched
+        this.cookies = cookies; this.localStorage = localStorage
         createNative()
         client.safely { onDocumentReady(TangentNative.nativeTitle(handle).orEmpty()) }
         afterScript() // inline scripts ran during nativeCreate
@@ -123,7 +127,7 @@ internal class RendererPage(
 
     private fun createNative() {
         generation++
-        handle = TangentNative.nativeCreate(lastHtml.orEmpty(), lastBase, width, height, scale, assets, hostFetched)
+        handle = TangentNative.nativeCreate(lastHtml.orEmpty(), lastBase, width, height, scale, assets, hostFetched, cookies, localStorage)
         drainRequests()
     }
 
@@ -138,6 +142,8 @@ internal class RendererPage(
                 client.safely { requestResource((generation shl 32) or id, url) }
             }
         }
+        // Events for the browser process (pushState URL, cookie and storage writes, WebSocket ops).
+        TangentNative.nativeTakeHostEvents(handle)?.let { ev -> client.safely { onPageEvents(ev) } }
         // Script requests: one record each (RS-separated); the id is the first field.
         TangentNative.nativeTakeScriptRequests(handle)?.let { records ->
             for (record in records.split('\u001e')) {
@@ -150,6 +156,12 @@ internal class RendererPage(
                 client.safely { requestFetch((generation shl 32) or id, record) }
             }
         }
+    }
+
+    fun hostMessage(kind: String, data: String) {
+        if (handle == 0L) return
+        TangentNative.nativeHostMessage(handle, kind, data)
+        afterScript()
     }
 
     /** Answer to a script request (see [drainRequests]); same generation rule as [deliver]. */

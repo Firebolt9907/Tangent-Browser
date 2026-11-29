@@ -65,6 +65,12 @@ struct State {
     net: RefCell<net::Net>,
     /// ES module map and pending module roots.
     modules: RefCell<net::Modules>,
+    /// Events for the embedder (URL changes, cookie writes, storage writes, WebSocket ops).
+    host_events: RefCell<Vec<(String, String)>>,
+    /// `document.cookie` view (non-HttpOnly cookies for this document), kept by the browser.
+    cookies: RefCell<String>,
+    /// Initial `localStorage` contents for this origin (JSON object), from the embedder.
+    local_storage: RefCell<String>,
 }
 
 thread_local! {
@@ -122,6 +128,9 @@ impl ScriptHost {
             url: url.to_owned(),
             net: RefCell::new(net::Net::default()),
             modules: RefCell::new(net::Modules::default()),
+            host_events: RefCell::new(Vec::new()),
+            cookies: RefCell::new(String::new()),
+            local_storage: RefCell::new(String::new()),
         });
         with_isolate(|isolate| {
             v8::scope!(let hs, isolate);
@@ -259,6 +268,31 @@ impl ScriptHost {
         });
         self.settle_modules();
         r
+    }
+
+    // ---- embedder channel ---------------------------------------------------------------------
+
+    /// Set the `document.cookie` view and the initial `localStorage` (JSON object) before any
+    /// script runs. Both are owned by the embedder (the trusted browser process).
+    pub fn set_page_context(&self, cookies: &str, local_storage_json: &str) {
+        *self.state.cookies.borrow_mut() = cookies.to_owned();
+        *self.state.local_storage.borrow_mut() = local_storage_json.to_owned();
+    }
+
+    /// Events for the embedder since the last call: `(kind, data)`, e.g. `("url", href)` after
+    /// `history.pushState`, `("cookie", "a=b; Path=/")`, `("storage", json)`, WebSocket ops.
+    pub fn take_host_events(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *self.state.host_events.borrow_mut())
+    }
+
+    /// A message from the embedder: `("cookies", view)` refreshes `document.cookie`; other kinds
+    /// (WebSocket events, ...) go to the prelude's `hostMessage` hook.
+    pub fn host_message(&mut self, kind: &str, data: &str) {
+        if kind == "cookies" {
+            *self.state.cookies.borrow_mut() = data.to_owned();
+            return;
+        }
+        self.call_hook("hostMessage", |s| vec![v8::String::new(s, kind).unwrap().into(), v8::String::new(s, data).unwrap().into()]);
     }
 
     // ---- networking (performed by the embedder) -------------------------------------------
@@ -961,6 +995,27 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
             let elems: Vec<v8::Local<v8::Value>> = v.iter().map(|&n| v8::Number::new(s, n).into()).collect();
             rv.set(v8::Array::new_with_elements(s, &elems).into());
         },
+        // ---- embedder channel ----
+        "hostEvent" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
+            let st = state(s);
+            let (kind, data) = (arg_str(s, &a, 0), arg_str(s, &a, 1));
+            st.host_events.borrow_mut().push((kind, data));
+        },
+        "cookieGet" => |s: &mut v8::PinScope, _a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let c = st.cookies.borrow().clone();
+            ret_str(s, &mut rv, &c);
+        },
+        "cookieSetLocal" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {
+            // The prelude's optimistic update of the view; the browser's answer replaces it.
+            let st = state(s);
+            *st.cookies.borrow_mut() = arg_str(s, &a, 0);
+        },
+        "initialStorage" => |s: &mut v8::PinScope, _a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
+            let st = state(s);
+            let v = st.local_storage.borrow().clone();
+            ret_str(s, &mut rv, &v);
+        },
         // ---- network (performed by the embedder; see net.rs) ----
         "netRequest" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue| {
             // (method, url, [name, value, ...], body ArrayBuffer | null)
@@ -985,7 +1040,8 @@ fn build_natives<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Obje
                 }
                 Err(_) => Vec::new(),
             };
-            let id = st.net.borrow_mut().request_full(&method, &url, headers, body, NetKind::Fetch);
+            let credentials = if a.get(4).is_string() { Some(arg_str(s, &a, 4)) } else { None };
+            let id = st.net.borrow_mut().request_with_credentials(&method, &url, headers, body, NetKind::Fetch, credentials.as_deref());
             rv.set(v8::Number::new(s, id as f64).into());
         },
         "loadScript" => |s: &mut v8::PinScope, a: v8::FunctionCallbackArguments, _rv: v8::ReturnValue| {

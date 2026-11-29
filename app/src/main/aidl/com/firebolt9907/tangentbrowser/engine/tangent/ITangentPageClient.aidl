@@ -17,6 +17,8 @@ oneway interface ITangentPageClient {
     /** A request made by page script, with metadata (see TangentNative.nativeTakeScriptRequests
      *  for `record`'s encoding). The browser process applies CORS and private-network policy. */
     oneway void requestFetch(long requestId, String record);
+    /** Page script -> browser events: records `kind US data` separated by RS (url, cookie, storage, ws). */
+    oneway void onPageEvents(String records);
     /** level: 0 log/info, 1 warn, 2 error */
     void onConsole(int level, String text);
 }

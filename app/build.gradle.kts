@@ -183,6 +183,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mozilla.lib.publicsuffixlist) // site (eTLD+1) for the Tangent cookie jar
     implementation(libs.mozilla.browser.engine.gecko)
     implementation(libs.mozilla.browser.state)
     implementation(libs.mozilla.browser.icons)

@@ -110,6 +110,9 @@ pub struct Page {
     /// Host-fetched pages: script requests for the embedder (see `take_script_requests`).
     #[cfg(feature = "js")]
     script_outbox: Vec<tangent_js::NetRequest>,
+    /// (cookie view, localStorage JSON) applied when the script host starts.
+    #[cfg(feature = "js")]
+    page_context: (String, String),
 }
 
 /// How a frame was produced (exposed for tests and benchmarks).
@@ -157,13 +160,41 @@ impl Page {
     /// with [`take_resource_requests`](Self::take_resource_requests) (after load and after every
     /// frame) and answer with [`deliver_resource`](Self::deliver_resource).
     pub fn load_html_host_fetched(html: &str, base_url: Option<&str>, viewport: ViewportSize) -> Self {
+        Self::load_html_host_fetched_ctx(html, base_url, viewport, "", "")
+    }
+
+    /// As [`load_html_host_fetched`](Self::load_html_host_fetched), with the embedder's page
+    /// context applied before any script runs: the `document.cookie` view and the initial
+    /// `localStorage` (a JSON object) for this document's origin.
+    pub fn load_html_host_fetched_ctx(html: &str, base_url: Option<&str>, viewport: ViewportSize, cookies: &str, local_storage_json: &str) -> Self {
         let state = std::sync::Arc::new(resources::HostNetState::default());
         let provider = std::sync::Arc::new(resources::HostNetProvider(state.clone()));
         let mut page = Self::build(html, base_url, viewport, Some(provider));
         page.host_net = Some(state);
         #[cfg(feature = "js")]
-        page.start_scripts();
+        {
+            page.page_context = (cookies.to_owned(), local_storage_json.to_owned());
+            page.start_scripts();
+        }
+        #[cfg(not(feature = "js"))]
+        let _ = (cookies, local_storage_json);
         page
+    }
+
+    /// Events for the embedder from page script: `(kind, data)` — `url` (history.pushState),
+    /// `cookie` (a `document.cookie` write), `storage` (a localStorage op as JSON), `ws:*`.
+    #[cfg(feature = "js")]
+    pub fn take_host_events(&mut self) -> Vec<(String, String)> {
+        self.script.as_ref().map(|h| h.take_host_events()).unwrap_or_default()
+    }
+
+    /// A message from the embedder to page script (`cookies` view refresh, WebSocket events).
+    #[cfg(feature = "js")]
+    pub fn host_message(&mut self, kind: &str, data: &str) {
+        if let Some(h) = self.script.as_mut() {
+            h.host_message(kind, data);
+        }
+        self.after_script();
     }
 
     /// Requests page script made (fetch/XHR, inserted scripts, ES modules) on a host-fetched page,
@@ -246,6 +277,8 @@ impl Page {
             viewport_moved: false,
             #[cfg(feature = "js")]
             script_outbox: Vec::new(),
+            #[cfg(feature = "js")]
+            page_context: (String::new(), String::new()),
         }
     }
 
@@ -597,6 +630,7 @@ impl Page {
         }
         let url = self.doc.borrow().base_url().to_string();
         let mut host = tangent_js::ScriptHost::new(self.doc.clone(), &url);
+        host.set_page_context(&self.page_context.0, &self.page_context.1);
         let doc_id = self.doc.borrow().id();
         for (node, s) in host.document_scripts() {
             let slot = match s {

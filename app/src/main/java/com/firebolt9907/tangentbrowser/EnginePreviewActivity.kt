@@ -71,7 +71,7 @@ class EnginePreviewActivity : ComponentActivity() {
         }
         root.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         root.addView(TextView(this).apply {
-            text = "Experimental engine: sandboxed renderer, no cookies or storage. Not for sensitive browsing."
+            text = "Experimental engine: sandboxed renderer, first-party cookies only. Not for sensitive browsing."
             textSize = 12f
             setTextColor(Color.DKGRAY)
             setBackgroundColor(Color.rgb(0xff, 0xf4, 0xd6))
@@ -93,7 +93,7 @@ class EnginePreviewActivity : ComponentActivity() {
             return
         }
 
-        val p = engine.createPage(private = true)
+        val p = engine.createPage(private = false) // cookies + localStorage persist (Tangent's own store)
         val v = engine.createView(this)
         val address = android.widget.EditText(this).apply {
             hint = "Search or enter address"

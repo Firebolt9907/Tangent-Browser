@@ -41,10 +41,13 @@ class TangentRendererService : Service() {
             if (client != null) pages.put(pageId, RendererPage(assets, client))?.destroy()
         }
         override fun destroyPage(pageId: Int) = post { pages.remove(pageId)?.destroy() }
-        override fun loadDocument(pageId: Int, html: android.os.ParcelFileDescriptor?, baseUrl: String?, hostFetched: Boolean) = post {
+        override fun loadDocument(pageId: Int, html: android.os.ParcelFileDescriptor?, baseUrl: String?, hostFetched: Boolean, cookies: String?, localStorage: String?) = post {
             val text = html?.let { readDocument(it) }
             val page = pages[pageId]
-            if (page != null && text != null) page.load(text, baseUrl, hostFetched)
+            if (page != null && text != null) page.load(text, baseUrl, hostFetched, cookies.orEmpty(), localStorage.orEmpty())
+        }
+        override fun hostMessage(pageId: Int, kind: String?, data: String?) = post {
+            pages[pageId]?.hostMessage(kind.orEmpty(), data.orEmpty())
         }
         override fun deliverResource(pageId: Int, requestId: Long, data: android.os.ParcelFileDescriptor?, error: String?) = post {
             val page = pages[pageId]

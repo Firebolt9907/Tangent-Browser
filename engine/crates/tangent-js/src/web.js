@@ -556,11 +556,11 @@
     }
     return [utf8Encode(String(body)), 'text/plain;charset=UTF-8'];
   }
-  function netRequest(method, url, cb, headers = null, body = null) {
+  function netRequest(method, url, cb, headers = null, body = null, credentials = 'same-origin') {
     const flat = [];
     if (headers) headers.forEach((v, k) => flat.push(k, v));
     const ab = body == null ? null : body.slice().buffer;
-    const id = tg.netRequest(method, url, flat, ab);
+    const id = tg.netRequest(method, url, flat, ab, credentials);
     netPending.set(id, cb);
     return id;
   }
@@ -678,7 +678,7 @@
         res._url = finalUrl || url;
         res.redirected = !!finalUrl && finalUrl !== url;
         resolve(res);
-      }, req.headers, body);
+      }, req.headers, body, req.credentials);
       if (signal) signal.addEventListener('abort', () => { if (netPending.delete(id)) reject(abortError(signal)); });
     });
   }
@@ -730,7 +730,7 @@
         }
         this._set(4);
         this._fire('load'); this._fire('loadend');
-      }, this._headers, body);
+      }, this._headers, body, this.withCredentials ? 'include' : 'same-origin');
       if (this.timeout > 0) addTimer(() => { if (this._id !== null) { netPending.delete(this._id); this._id = null; this._set(4); this._fire('timeout'); this._fire('loadend'); } }, this.timeout, [], false);
     }
     abort() {
@@ -763,29 +763,46 @@
 
   // ---- storage, history, messaging, scheduling ------------------------------------------------
   // Web storage is per page and in memory only (no persistence yet — SECURITY.md: no storage).
-  function makeStorage() {
-    const m = new Map();
+  function makeStorage(persist = null, seed = null) {
+    let m = null;
+    const map = () => { if (!m) { m = new Map(Object.entries(seed ? seed() : {}).map(([k, v]) => [k, String(v)])); } return m; };
+    const QUOTA = 5 * 1024 * 1024;
+    const size = () => { let n = 0; for (const [k, v] of map()) n += k.length + v.length; return n; };
     const api = {
-      get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null,
-      getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null), setItem: (k, v) => { m.set(String(k), String(v)); },
-      removeItem: (k) => { m.delete(String(k)); }, clear: () => m.clear(),
+      get length() { return map().size; }, key: (i) => [...map().keys()][i] ?? null,
+      getItem: (k) => (map().has(String(k)) ? map().get(String(k)) : null),
+      setItem: (k, v) => {
+        k = String(k); v = String(v);
+        const old = map().get(k);
+        if (size() - (old ? k.length + old.length : 0) + k.length + v.length > QUOTA) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+        map().set(k, v); if (persist) persist('set', k, v);
+      },
+      removeItem: (k) => { if (map().delete(String(k)) && persist) persist('remove', String(k)); },
+      clear: () => { map().clear(); if (persist) persist('clear'); },
     };
+    const m_ = () => map();
     return new Proxy(api, {
-      get: (t, k) => (k in t ? t[k] : typeof k === 'string' && m.has(k) ? m.get(k) : undefined),
-      set: (t, k, v) => { if (k in t) return false; m.set(String(k), String(v)); return true; },
-      deleteProperty: (_, k) => { m.delete(String(k)); return true; },
-      has: (t, k) => k in t || m.has(String(k)),
-      ownKeys: () => [...m.keys()],
-      getOwnPropertyDescriptor: (_, k) => (m.has(String(k)) ? { value: m.get(String(k)), enumerable: true, configurable: true, writable: true } : undefined),
+      get: (t, k) => (k in t ? t[k] : typeof k === 'string' && m_().has(k) ? m_().get(k) : undefined),
+      set: (t, k, v) => { if (k in t) return false; api.setItem(k, v); return true; },
+      deleteProperty: (_, k) => { api.removeItem(k); return true; },
+      has: (t, k) => k in t || m_().has(String(k)),
+      ownKeys: () => [...m_().keys()],
+      getOwnPropertyDescriptor: (_, k) => (m_().has(String(k)) ? { value: m_().get(String(k)), enumerable: true, configurable: true, writable: true } : undefined),
     });
   }
-  const localStorage = makeStorage(), sessionStorage = makeStorage();
+  // localStorage persists in the browser process (per origin): seeded from its snapshot, writes
+  // reported back. sessionStorage lives for this page only.
+  const localStorage = makeStorage((op, k, v) => tg.hostEvent('storage', JSON.stringify({ op, k, v })), () => {
+    try { return JSON.parse(tg.initialStorage() || '{}'); } catch { return {}; }
+  });
+  const sessionStorage = makeStorage();
   const historyEntries = [{ state: null, url: null }];
   let historyIndex = 0;
   function setPageUrl(url) {
     const u = new URL(String(url), pageUrl());
     if (u.origin !== new URL(pageUrl()).origin) throw new DOMException(`A history state object with URL '${u.href}' cannot be created in a document with origin '${location.origin}'.`, 'SecurityError');
     urlOverride = u.href;
+    tg.hostEvent('url', u.href); // the address bar follows the app's route
   }
   const history = ({
     get length() { return historyEntries.length; },
@@ -798,7 +815,7 @@
       if (!n || i < 0 || i >= historyEntries.length) return;
       queueTask(() => {
         historyIndex = i;
-        if (historyEntries[i].url) urlOverride = historyEntries[i].url;
+        if (historyEntries[i].url) { urlOverride = historyEntries[i].url; tg.hostEvent('url', urlOverride); }
         dispatch(global, Object.assign(new Event('popstate'), { state: historyEntries[i].state }));
       });
     },
@@ -1029,6 +1046,8 @@
     subtle: undefined, // WebCrypto subtle is not implemented: absent rather than faked
   });
 
+  const hostMessageHandlers = new Map(); // kind -> fn(data), e.g. WebSocket events
+
   // ---- module hooks -------------------------------------------------------------------------
   const webHooks = {
     netDone(id, ok, status, body, err, headers, url) {
@@ -1048,6 +1067,11 @@
     },
     afterModule(evaluation, namespace) {
       return evaluation && typeof evaluation.then === 'function' ? evaluation.then(() => namespace) : namespace;
+    },
+    hostMessage(kind, data) {
+      const h = hostMessageHandlers.get(kind);
+      if (h) h(data);
+      return false;
     },
     viewportChanged() {
       for (const o of intersectionObservers) o._check();

@@ -41,12 +41,14 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | DOM pre-insertion validity (`HierarchyRequestError`, `NotFoundError`) | tested | Invalid mutations throw instead of crashing the renderer (yahoo.com, pinterest.com aborted before). |
 | `fetch`, `XMLHttpRequest` (async), `Headers`/`Request`/`Response`, `AbortController` | tested | Through the browser-process broker with CORS + private-network protection (SECURITY.md). All methods; bodies from strings, `URLSearchParams`, `FormData` (multipart), `Blob`, buffers. No cookies/credentials, no streaming bodies, no synchronous XHR (throws). |
 | Inserted `<script>` (createElement/appendChild), `load`/`error` events | tested | Inline ones run immediately; external ones when fetched. Scripts created by `innerHTML` never run (spec). |
-| `localStorage`/`sessionStorage` | works | Per page, in memory only: not persisted (no storage yet). |
-| Cookies, IndexedDB, Service Workers, Workers, WebSockets | no | |
+| Cookies (`Set-Cookie`, `document.cookie`, fetch/XHR credentials) | tested | First-party only (third-party blocked); jar in the browser process, persisted; HttpOnly hidden from script. JVM tests: `TangentCookieJarTest`. |
+| `localStorage` / `sessionStorage` | tested | localStorage persisted per origin by the browser process (5 MB); sessionStorage per page. |
+| `history.pushState`/`replaceState`/`back` | tested | The address bar follows same-origin route changes. |
+| IndexedDB, Service Workers, Workers, WebSockets | no | |
 | Custom elements, `MutationObserver`, `DocumentFragment`, `cloneNode`, `insertAdjacent*` | tested | Shadow DOM is approximated as light DOM (`attachShadow` returns the host): content renders, encapsulation and `<slot>` distribution do not. |
 | Layout queries: `getBoundingClientRect`, `offset*`/`client*`, `getComputedStyle`, `elementFromPoint` | tested | Forced style + layout, like a browser. |
 | `IntersectionObserver`, `ResizeObserver` | works | From real layout; re-checked when the viewport scrolls. |
-| `TextEncoder`/`TextDecoder` (UTF-8), `atob`/`btoa`, `crypto.getRandomValues`/`randomUUID`, `structuredClone`, `MessageChannel`, `history.pushState` | tested | No `crypto.subtle`. `history` changes the URL script sees; the address bar does not follow yet. |
+| `TextEncoder`/`TextDecoder` (UTF-8), `atob`/`btoa`, `crypto.getRandomValues`/`randomUUID`, `structuredClone`, `MessageChannel` | tested | No `crypto.subtle`. |
 | CSS-in-JS (`style.sheet.insertRule`), constructable stylesheets, `CSS.supports` | tested | `CSS.supports` answered by Stylo's parser. |
 | Pinch zoom | no | |
 | Accessibility tree | no | Blitz has AccessKit support (feature off); Android bridge not built. |

@@ -25,7 +25,9 @@ interface ITangentRenderer {
      */
     // The document travels as a UTF-8 file descriptor, never a String: a real page (cnn.com's home
     // page is ~6.7 MB) is far over Binder's ~1 MB transaction limit.
-    oneway void loadDocument(int pageId, in ParcelFileDescriptor html, String baseUrl, boolean hostFetched);
+    oneway void loadDocument(int pageId, in ParcelFileDescriptor html, String baseUrl, boolean hostFetched, String cookies, String localStorage);
+    /** Browser -> page script: "cookies" (document.cookie view refresh), WebSocket events. */
+    oneway void hostMessage(int pageId, String kind, String data);
     /** Answer requestResource: a read-only fd with the body, or null data plus an error. */
     oneway void deliverResource(int pageId, long requestId, in ParcelFileDescriptor data, String error);
     /** Answer to ITangentPageClient.requestFetch. `error` non-null: network/security failure. */

@@ -23,14 +23,15 @@ internal object TangentNative {
     /** [assets] resolves subresources (images, stylesheets) within the packaged test pages. */
     @JvmStatic external fun nativeCreate(
         html: String, baseUrl: String?, width: Int, height: Int, scale: Float, assets: android.content.res.AssetManager?,
-        hostFetched: Boolean,
-    ): Long
+        hostFetched: Boolean, cookies: String?, localStorage: String?): Long
     /** Queued subresource requests: lines of "id\turl", or null. */
     @JvmStatic external fun nativeTakeResourceRequests(handle: Long): String?
     /** Deliver a brokered body: [fd] ownership passes to native (or -1 with [error]). */
     @JvmStatic external fun nativeDeliverResource(handle: Long, id: Long, fd: Int, error: String?)
     /** Script requests (fetch/XHR, inserted scripts, modules); encoding in the JNI crate. */
     @JvmStatic external fun nativeTakeScriptRequests(handle: Long): String?
+    @JvmStatic external fun nativeTakeHostEvents(handle: Long): String?
+    @JvmStatic external fun nativeHostMessage(handle: Long, kind: String, data: String)
     @JvmStatic external fun nativeDeliverScriptResponse(
         handle: Long, id: Long, status: Int, headers: String?, fd: Int, finalUrl: String?, error: String?,
     )

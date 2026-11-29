@@ -284,6 +284,65 @@ impl Page {
         self.doc.borrow().root_element().final_layout().size.height
     }
 
+    /// Diagnostic: the outermost elements whose layout box extends past the viewport's right
+    /// edge (the cause of horizontally overflowing pages), as "tag#id.class x+width" lines.
+    #[doc(hidden)]
+    pub fn debug_overflow(&mut self, limit: usize) -> Vec<String> {
+        self.ensure_resolved();
+        let vw = self.viewport.width as f32 / self.viewport.scale;
+        let doc = self.doc.borrow();
+        let doc: &BaseDocument = &doc;
+        let mut out = Vec::new();
+        let mut stack = vec![(doc.root_element().id, 0.0f32)];
+        while let Some((id, parent_x)) = stack.pop() {
+            if out.len() >= limit { break; }
+            let Some(node) = doc.get_node(id) else { continue };
+            let l = node.final_layout();
+            let x = parent_x + l.location.x;
+            if x + l.size.width > vw + 1.0 {
+                if let Some(el) = node.element_data() {
+                    out.push(format!(
+                        "{}{}{} x={x:.0} w={:.0}",
+                        el.name.local,
+                        el.attr(blitz_dom::local_name!("id")).map(|v| format!("#{v}")).unwrap_or_default(),
+                        el.attr(blitz_dom::local_name!("class")).map(|v| format!(".{}", v.split_whitespace().take(3).collect::<Vec<_>>().join("."))).unwrap_or_default(),
+                        l.size.width,
+                    ));
+                }
+            }
+            if let Some(kids) = node.layout_children.borrow().as_ref() {
+                for &k in kids.iter().rev() { stack.push((k, x)); }
+            }
+        }
+        out
+    }
+
+    /// Diagnostic: the ancestor chain of the first element matching `selector`, one line per box
+    /// with its display, width and grid-template-columns (to debug layout sizing on real sites).
+    #[doc(hidden)]
+    pub fn debug_chain(&mut self, selector: &str) -> Vec<String> {
+        self.ensure_resolved();
+        let doc = self.doc.borrow();
+        let doc: &BaseDocument = &doc;
+        let Some(mut id) = doc.query_selector(selector).ok().flatten() else { return vec![] };
+        let mut out = Vec::new();
+        loop {
+            let Some(node) = doc.get_node(id) else { break };
+            if let (Some(el), Some(st)) = (node.element_data(), node.primary_styles()) {
+                let cols = format!("{:?}", st.get_position().grid_template_columns);
+                out.push(format!(
+                    "{}.{} display={:?} w={:.0} min-w={:?} cols={}",
+                    el.name.local,
+                    el.attr(blitz_dom::local_name!("class")).unwrap_or("").split_whitespace().next().unwrap_or(""),
+                    st.get_box().display, node.final_layout().size.width,
+                    st.get_position().min_width, &cols[..cols.len().min(160)],
+                ));
+            }
+            match node.parent { Some(p) => id = p, None => break }
+        }
+        out
+    }
+
     /// Resolve a tap at physical-pixel coordinates: dispatch a `click` to the hit element (page
     /// script may handle it or call `preventDefault()`), then report a link for the host to
     /// navigate unless the default action was prevented.
@@ -627,6 +686,16 @@ impl Page {
                 if self.loads_completed() == before {
                     break;
                 }
+            }
+            // Container queries are answered from the previous layout: when a container's size
+            // changed, its subtree is restyled and laid out again. Bounded; usually one extra pass,
+            // and only on pages that use @container.
+            for _ in 0..3 {
+                let mut doc = self.doc.borrow_mut();
+                if !doc.invalidate_stale_container_queries() {
+                    break;
+                }
+                doc.resolve(0.0);
             }
             self.drain_load_errors();
             self.damage.remove(Damage::STYLE | Damage::LAYOUT);

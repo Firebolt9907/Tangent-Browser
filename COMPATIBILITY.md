@@ -11,7 +11,8 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | CSS cascade, selectors, inheritance, `var()` (Stylo) | works | Same style engine as Firefox. |
 | `background-color`, block box layout, margins | tested | |
 | Viewport-relative sizes, resize relayout | tested | `%` width re-resolves on resize. |
-| Flexbox | works | Taffy; seen in PoC render. Grid: Taffy supports it, untested here. |
+| Flexbox | works | Taffy; seen in PoC render. Grid: Taffy supports it; exercised by the container-query tests and cnn.com. |
+| Container queries (`@container`, `container-type`, `container` shorthand) | tested | Patched Stylo + Blitz (DECISIONS D10): answered from the previous layout, re-resolved when a container's size changes. Fixed cnn.com rendering its desktop grid on phones. |
 | Floats | no | Blitz `floats` feature not enabled yet. |
 | Text shaping, wrapping, bold/italic, system fonts | tested (basic) | Parley + fontique Android `fonts.xml` backend. Complex scripts feature not enabled. |
 | `linear-gradient`, `border-radius`, `box-shadow` | works | Seen in PoC render. |
@@ -24,7 +25,7 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | CSS `background-image: url(…)` | tested | |
 | `<link rel=stylesheet>` (and images it references) | tested | Bounded re-resolve while referenced resources keep arriving. `@import` / `@font-face` untested. |
 | Missing subresources | tested | Reported to the page console, never silently faked. |
-| Network documents + subresources (`http:`, `https:`) | works | Fetched by the browser-process broker (`TangentFetcher`, platform TLS, manual redirects re-checked against policy, 32 MiB cap); delivered to the sandboxed renderer as file descriptors. Engine side tested (`host_fetched_*`); not yet exercised on a device. **No cookies, no HTTP cache, no `fetch`/XHR, no module scripts** — many script-heavy sites will not work. |
+| Network documents + subresources (`http:`, `https:`) | works | Fetched by the browser-process broker (`TangentFetcher`, platform TLS, manual redirects re-checked against policy, 32 MiB cap); delivered to the sandboxed renderer as file descriptors. Engine side tested (`host_fetched_*`); verified on the emulator with real sites (cnn.com: 6.4 MB document, 43 subresources). Hosts that answer our UA with a bot challenge (403/429/503, small 202, Cloudflare `cf-mitigated`) are retried once with Chrome for Android's reduced UA, remembered per host for the session. JS bot challenges (AWS WAF, Akamai) still fail: they need cookies. **No cookies, no HTTP cache, no `fetch`/XHR, no module scripts** — many script-heavy sites will not work. |
 | JavaScript language (ES2025+, WebAssembly) | works | V8 152 (host prebuilt; Android built from source). `Temporal` is **not** available on Android builds (see DECISIONS D3). `javascript:` URLs refused. |
 | Inline classic `<script>` | tested | Run in document order after parsing (not interleaved with parsing: `document.write` is unsupported). |
 | External classic `<script src>` | tested | Fetched like other subresources (broker on network pages); executed in document order once all earlier scripts are available (defer-like: never interleaved with parsing). `async` is treated the same. Failures reported, later scripts still run. |
@@ -35,6 +36,9 @@ individually tested by us), **no** (not implemented — the engine refuses or re
 | Events: `addEventListener`, bubbling, `preventDefault`, `once`, `on<type>` properties | tested | Taps dispatch `click`; no capture phase; no keyboard/pointer/touch events yet. Inline `onclick=""` attributes are not run. |
 | Timers: `setTimeout`/`setInterval`/`requestAnimationFrame` | tested | Host-scheduled wakeups (no polling); background tabs coalesce to ≥ 1 s; frozen tabs never wake. |
 | `URL`, `URLSearchParams`, `location` (read-only), `console`, `performance.now` | tested | |
+| `document.currentScript`, reflected attributes (`src`, `type`, `async`, …) | tested | webpack's automatic publicPath depends on `currentScript.src`. |
+| `innerWidth`/`innerHeight`/`devicePixelRatio`/`screen`, `matchMedia` | tested | From the document's real viewport. Media-query evaluator for a touch phone; unknown features never match; no `change` events yet (viewport changes don't notify). |
+| DOM pre-insertion validity (`HierarchyRequestError`, `NotFoundError`) | tested | Invalid mutations throw instead of crashing the renderer (yahoo.com, pinterest.com aborted before). |
 | `fetch`, `XMLHttpRequest`, storage (`localStorage`, cookies), Workers | no | |
 | Layout APIs (`getBoundingClientRect`, `offsetWidth`, …) | no | |
 | Pinch zoom | no | |

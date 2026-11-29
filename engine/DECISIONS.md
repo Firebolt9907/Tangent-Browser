@@ -160,3 +160,22 @@ The core crate has zero `unsafe`. The JNI crate's unsafe is confined to handle d
 (`page()`), `Box::from_raw` in destroy, and `NativeWindow::from_surface`; the invariants are stated
 in its module docs and enforced by `TangentEnginePage` (single thread, destroy-once). Window buffer
 memory is written via `MaybeUninit` (never read as `&[u8]`). Panics abort (`panic = "abort"`).
+
+## D10. Vendored, patched Blitz and Stylo (container queries)
+
+`engine/vendor/{blitz-dom,stylo}` are verbatim copies of the crates.io releases
+(`blitz-dom 0.3.0-beta.6`, `stylo 0.24.0`) wired in with `[patch.crates-io]`, with small patches
+marked `Tangent patch`. Reason: CSS container queries (`@container`, `container-type`, the
+`container` shorthand) are gecko-only in Stylo's parser and unimplemented in Blitz
+(`query_container_size` returned "unknown"), and real sites depend on them — cnn.com's whole mobile
+layout is inside `@container` rules, so it rendered its desktop grid, wider than the phone.
+
+How queries are answered: from the previous layout. A container reports its content-box size to
+Stylo (`Node::container_answer` records the answer, "unknown" before its first layout); after layout
+`BaseDocument::invalidate_stale_container_queries` restyles the subtree of every container whose
+size changed, and `Page::ensure_resolved` resolves again (at most 3 extra passes, only on pages that
+use `@container`). For `inline-size` containers only the width is compared — their height depends on
+their content, so comparing it could oscillate. Pinned by `tests/container_queries.rs`.
+
+Upgrading: re-copy the new releases and re-apply the `Tangent patch` hunks (grep for it); upstream
+these changes when possible so the vendored copies can be dropped.

@@ -41,6 +41,12 @@ fn main() {
     let t = Instant::now();
     let st = p.render(&mut buf, (w * 4) as usize);
     eprintln!("second frame: {} ms ({:?}); height {}", t.elapsed().as_millis(), st.map(|s| (s.resolve_us, s.paint_us)), p.content_height());
+    if let Ok(sel) = env::var("TANGENT_CHAIN") {
+        for l in p.debug_chain(&sel) { eprintln!("chain {l}"); }
+    }
+    if env::var("TANGENT_OVERFLOW").is_ok() {
+        for l in p.debug_overflow(env::var("TANGENT_OVERFLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(40)) { eprintln!("overflow {l}"); }
+    }
     if let Some(out) = a.get(3) {
         p.invalidate();
         p.render(&mut buf, (w * 4) as usize);

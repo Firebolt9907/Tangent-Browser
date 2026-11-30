@@ -103,10 +103,26 @@
           throwaway task out of recents once it finishes. "Open in Tangent" migrates the page into the
           real browser (MainActivity). See CustomTabActivity.
         -->
+        <!-- Experimental independent engine preview (Settings → Advanced → Experimental).
+             Not exported: it loads packaged pages only and is not a browsing surface. -->
+        <!-- Website sandbox: the Tangent engine (parsing, V8, layout, paint) runs here, in an
+             isolated process with no permissions, no network and no app data. -->
+        <service
+            android:name=".engine.tangent.renderer.TangentRendererService"
+            android:isolatedProcess="true"
+            android:process=":tangent_renderer"
+            android:exported="false" />
+
+        <activity
+            android:name=".EnginePreviewActivity"
+            android:exported="false"
+            android:label="Tangent engine preview"
+            android:theme="@style/Theme.TangentBrowser" />
+
         <activity
             android:name=".CustomTabActivity"
             android:exported="true"
-            android:taskAffinity="com.firebolt9907.tangentbrowser.customtab"
+            android:taskAffinity="${applicationId}.customtab"
             android:launchMode="singleTask"
             android:autoRemoveFromRecents="true"
             android:supportsPictureInPicture="true"

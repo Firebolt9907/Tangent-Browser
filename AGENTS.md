@@ -3,6 +3,13 @@
 Non-obvious invariants anyone (human or AI) changing this code MUST respect to avoid regressions.
 Full rationale: `IMPLEMENTATION.md`. Read after `README.md` / `ARCHITECTURE.md`.
 
+> **Application ID (engine branch):** this branch builds `com.firebolt9907.tangentbrowser.engine`
+> (label "Tangent Engine") so it installs alongside the original `com.firebolt9907.tangentbrowser`.
+> The Kotlin package/namespace is unchanged. Use `BuildConfig.APPLICATION_ID`, never a hard-coded
+> ID string; manifest/xml references use `${applicationId}` (shortcuts.xml cannot, keep it in sync).
+> Passkey providers' trusted-browser allowlists and Firebase configs are keyed by ID, so they don't
+> carry over from the original install.
+>
 > **Naming:** app is *Tangent Browser*, and code matches — package
 > `com.firebolt9907.tangentbrowser`, classes (`TangentRoot`, `TangentApplication`), and files
 > (`tangent_tabs.json`). (The project was formerly named *Lumina*, then *Expedition*; the
@@ -36,6 +43,7 @@ app/src/main/java/com/firebolt9907/tangentbrowser/
   (element zap: ui/content/ElementZap.kt + state/ZappedElementsStore.kt — see invariant #19)
   (SSO chains: state/SsoFlow.kt + state/SsoFilteringHistoryDelegate.kt — see invariant #21)
   (blob: files: state/BlobFiles.kt + ui/content/BlobCapture.kt — see invariant #22)
+  (independent engine: engine/{api,tangent,gecko} + ../engine/ Rust workspace — see "Independent engine")
     theme/        # Material 3 colors/type
   TangentRoot.kt        # ~3000-line main composable — most gesture orchestration lives here
   TangentBrowserActivity.kt # shared activity base (lifecycle, ActivityDelegate, downloads)
@@ -122,7 +130,8 @@ foreground at once — the backgrounded one's `EngineView` is released via its l
 `onStop`/`release` in `ContentHost.kt`. Do NOT add a second live `EngineView` *within* one activity.
 
 **The ONLY place calling `engineView.render(session)` is the `DisposableEffect(engineView,
-engineSession, tabId)` block in `ContentHost.kt`.** The `AndroidView { update = … }` lambda must NOT
+engineSession, tabId)` block in `ContentHost.kt`** (sole exception: `engine/gecko/GeckoBrowserEngine`'s
+adapter view, which must never be used inside MainActivity/CustomTabActivity). The `AndroidView { update = … }` lambda must NOT
 call `render()` — if both do, the applier rebinds before `onDispose` runs, so the leaving-tab
 `captureThumbnail` samples the new session and stores it under the wrong cache key (every tab switch
 overwrites the leaving tab's snapshot with the incoming one).
@@ -571,6 +580,51 @@ editing the generated `assets/extensions/reader/extractor.js` instead of `extens
 `preventDefault` in the zap picker / hiding from the picker instead of the stylesheet,
 #21 gating the credential detectors off on auth hops / trying to skip or renew an SSO chain).
 
+## Independent engine (experimental) — rules
+
+`engine/` (Rust) + `app/.../engine/{api,tangent,gecko}` + `EnginePreviewActivity`. Read
+`engine/README.md` and `engine/DECISIONS.md` first; status lives in `ROADMAP.md`.
+
+- **`engine/api` must never import GeckoView or mozilla-components types.** Backends adapt in their
+  own package. Changing an `engine/api` signature is a shared-interface change: update both
+  backends and the docs in the same commit.
+- **`tangent-engine` (core crate) stays platform-free** — no JNI/Android/UI deps; those go in a
+  binding crate. Zero `unsafe` there; new FFI `unsafe` needs a `SAFETY:` note and a DECISIONS D8 entry.
+- **Energy contract:** every engine mutation records damage, `Page::render` is a no-op without
+  damage, and `TangentPageView` posts Choreographer callbacks only while there is damage or a fling.
+  No timers or polling in the engine. Pinned by `idle_when_nothing_changed` and `FlingAnimatorTest`.
+- **Renderer sandbox:** the engine runs ONLY in `TangentRendererService` (`android:isolatedProcess`,
+  `:tangent_renderer`). Never call `TangentNative` from the browser process (its `init` loads the
+  library; use `TangentEngineAvailability.isAvailable(context)` to check availability). Navigation policy stays
+  in the browser process: the renderer only *requests* navigations (`onLinkActivated`). Keep AIDL
+  calls oneway except `detachSurface` (must block, bounded).
+- **Native page handles** are touched only on the renderer's `TangentEngineThread` and destroyed
+  exactly once (`RendererPage` enforces this; the JNI crate's safety relies on it).
+- **Scope gate:** the Tangent engine loads only what `TangentUrlPolicy` allows (packaged assets, and
+  http(s) through the browser-process broker `TangentFetcher`). The renderer must never get network
+  access itself. Do not add cookies/credentials to brokered requests, or route real tabs to it,
+  before SECURITY.md's gates are met.
+  `EngineCapabilities.safeForSensitiveBrowsing` must stay `false` until then.
+- **Never fake support.** Unsupported URLs/features are refused with a message
+  (`EnginePageObserver.onLoadError`) and listed in COMPATIBILITY.md.
+- **Engine choice** (`engine/api/EngineChoice`): Gecko is the default and the fallback for unknown
+  values or a build without `libtangent_engine.so`. `MainActivity.redirectBeforeEngineInit` must run
+  before anything touches `app.components` (that creates the Gecko runtime). The Tangent browser must
+  always show "Switch to Gecko". CustomTabActivity stays on Gecko.
+- `GeckoBrowserEngine.createView` creates an EngineView: never call it in an activity that already
+  hosts `ContentHost` (invariant #1).
+- **JavaScript (V8):** `engine/crates/tangent-js`. Android V8 is built from source by
+  `engine/tools/v8-android/cargo-ndk.sh` (first build per ABI takes hours; never delete
+  `engine/target` casually). Keep the DOM primitives unreachable from page script (closure in
+  `prelude.js`), keep timers host-driven (no polling), and keep the context lazy (static pages get
+  no V8 context).
+- **Build:** `:app:buildTangentEngine` runs `cargo ndk` (via the V8 wrapper) before native-lib merging and degrades to a
+  warning without Rust (the APK then lacks the engine; the browser is unaffected).
+  `-PtangentEngine=false` skips it. Engine tests: `cd engine && cargo test && tools/jni-smoke/run.sh`.
+- Report performance claims only per BENCHMARKS.md's principles (equal work, recorded controls).
+  Emulator runs (`tools/emulator/`) are for functional checks only — never cite their timings.
+- Emulator/device builds pick ABIs with `-PtangentAbis=x86_64` (default arm64-v8a).
+
 ## Testing
 
 Unit tests: `app/src/test/` (JVM via `./gradlew :app:test` if no Android framework); device tests:
@@ -578,8 +632,9 @@ Unit tests: `app/src/test/` (JVM via `./gradlew :app:test` if no Android framewo
 `app/src/test/java/com/firebolt9907/tangentbrowser/UrlNormalizationTest.kt`.
 
 Instrumentation MUST target the isolated `uiTest` build (`:app:connectedUiTestAndroidTest`),
-whose application ID is `com.firebolt9907.tangentbrowser.uitest`. Never run device-test install,
-uninstall or cleanup against `com.firebolt9907.tangentbrowser`: that is the user's browser and data.
+whose application ID is `com.firebolt9907.tangentbrowser.engine.uitest`. Never run device-test
+install, uninstall or cleanup against `com.firebolt9907.tangentbrowser` (the user's original browser)
+or `com.firebolt9907.tangentbrowser.engine` (this branch's side-by-side build): both hold user data.
 The `src/uiTest/AndroidManifest.xml` minimal host deliberately excludes browser/Firebase startup.
 Do not run concurrent instrumentation commands against the same device/test package; installing
 or cleaning up one run can kill another. Coordinate device verification before starting it.

@@ -1,0 +1,16 @@
+[package]
+name = "tangent-blit"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+
+[lib]
+name = "tangent_blit"
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+jni = "0.21.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk = { version = "0.9", default-features = false, features = ["nativewindow", "api-level-26"] }

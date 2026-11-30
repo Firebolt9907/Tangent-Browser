@@ -1,0 +1,28 @@
+[package]
+name = "tangent-engine"
+version = "0.1.0"
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+blitz-dom = { workspace = true, features = ["system-fonts"] }
+blitz-html.workspace = true
+blitz-paint = { workspace = true, features = ["svg"] }
+blitz-traits.workspace = true
+anyrender.workspace = true
+anyrender_vello_cpu.workspace = true
+kurbo = "0.13"
+color = "0.3"
+peniko = "0.6"
+stylo = { version = "0.24", default-features = false }
+# Blitz depends on `image` with every format disabled; enable the web's common raster formats.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tangent-js = { path = "../tangent-js", optional = true }
+
+[features]
+default = ["js"]
+# JavaScript via V8. Off: static documents only (smaller binary, no V8 build needed).
+js = ["dep:tangent-js"]
+
+[dev-dependencies]
+png = "0.18"

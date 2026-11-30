@@ -13,7 +13,7 @@ import androidx.core.net.toUri
  * in particular issues several `queryIntentActivities` calls).
  */
 
-private const val OWN_PKG = "com.firebolt9907.tangentbrowser"
+private const val OWN_PKG = com.firebolt9907.tangentbrowser.BuildConfig.APPLICATION_ID
 
 // packageName "" = "Default browser" (no package constraint on the intent)
 internal data class BrowserInfo(val packageName: String, val label: String)

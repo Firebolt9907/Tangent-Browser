@@ -1,0 +1,43 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>JavaScript</title>
+<style>
+  body { margin: 0; font-family: sans-serif; background: #f4f3fb; color: #1d1b29; }
+  main { padding: 20px; }
+  .card { background: white; border-radius: 14px; padding: 16px; margin-bottom: 14px; border: 1px solid #e5e2f3; }
+  button { font-size: 18px; padding: 12px 18px; border-radius: 10px; border: 0; background: #5b4bdb; color: white; }
+  #clock { font-size: 28px; font-weight: bold; }
+  li.done { text-decoration: line-through; color: #888; }
+  .on { background: #2fa36b !important; }
+</style></head>
+<body><main>
+  <section class="card"><h2>Events</h2>
+    <button id="counter">Tapped 0 times</button></section>
+  <section class="card"><h2>Timers</h2><div id="clock">0.0 s</div>
+    <p>Updated by <code>setInterval</code>; the engine wakes only when a timer is due.</p></section>
+  <section class="card"><h2>DOM</h2><ul id="list"></ul></section>
+  <p><a href="index.html">Back to the first page</a></p>
+</main>
+<script>
+  let n = 0;
+  const b = document.getElementById('counter');
+  b.addEventListener('click', () => {
+    n += 1;
+    b.textContent = 'Tapped ' + n + (n === 1 ? ' time' : ' times');
+    b.classList.toggle('on', n % 2 === 1);
+  });
+  const t0 = performance.now();
+  const clock = document.getElementById('clock');
+  const iv = setInterval(() => {
+    const s = (performance.now() - t0) / 1000;
+    clock.textContent = s.toFixed(1) + ' s';
+    if (s > 30) { clearInterval(iv); clock.textContent += ' (stopped)'; }
+  }, 100);
+  const list = document.getElementById('list');
+  ['Parse', 'Style', 'Layout', 'Paint'].forEach((step) => {
+    const li = document.createElement('li');
+    li.textContent = step + ' — tap to toggle';
+    li.addEventListener('click', () => li.classList.toggle('done'));
+    list.appendChild(li);
+  });
+</script>
+</body></html>

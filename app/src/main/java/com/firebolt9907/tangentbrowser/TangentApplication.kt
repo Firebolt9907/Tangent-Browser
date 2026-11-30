@@ -14,6 +14,10 @@ import mozilla.components.support.rusthttp.RustHttpConfig
 class TangentApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Android runs Application.onCreate in every process of the app, including the sandboxed
+        // Tangent renderer (android:isolatedProcess). That process may not touch preferences,
+        // app-services or any app data — skip all browser initialisation there.
+        if (isIsolatedRendererProcess()) return
         // Surface main-thread I/O and leaked resources during development only (penaltyLog, never
         // death). Compiled out of release via BuildConfig.DEBUG.
         if (BuildConfig.DEBUG) {
@@ -94,5 +98,12 @@ class TangentApplication : Application() {
                 components.backgroundTabSuspender.restoreBudget()
             }
         }
+    }
+
+    /** True in the isolated renderer process (see TangentRendererService). */
+    private fun isIsolatedRendererProcess(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT >= 28) return android.os.Process.isIsolated()
+        // API 26-27: isolated processes run with UIDs in [FIRST_ISOLATED_UID, LAST_ISOLATED_UID].
+        return android.os.Process.myUid() % 100_000 in 99_000..99_999
     }
 }

@@ -108,9 +108,18 @@ abstract class TangentBrowserActivity : FragmentActivity(), ActivityDelegate {
         pendingPermissionResult = null
     }
 
+    /**
+     * Called after `super.onCreate` and BEFORE anything touches `app.components` (which creates the
+     * GeckoView runtime). Return true after starting another activity and calling `finish()` to hand
+     * off without initialising Gecko; the rest of this activity's setup is then skipped. Used by
+     * MainActivity when the user chose the Tangent engine (EngineChoice).
+     */
+    protected open fun redirectBeforeEngineInit(): Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (redirectBeforeEngineInit()) return
         if (app.components.globalPreferencesStore.passkeyMode ==
             com.firebolt9907.tangentbrowser.state.PasskeyMode.SecurityKey
         ) {

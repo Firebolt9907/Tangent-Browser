@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tangent engine proof of concept</title>
+<style>
+  :root { --accent: #5b4bdb; }
+  body { margin: 0; font-family: sans-serif; background: #f4f3fb; color: #1d1b29; }
+  header { background: linear-gradient(135deg, #5b4bdb, #2fa3c9); color: white; padding: 28px 20px; }
+  header h1 { margin: 0 0 6px; font-size: 26px; }
+  header p { margin: 0; opacity: .85; }
+  main { padding: 16px; }
+  .card { background: white; border-radius: 14px; padding: 16px; margin-bottom: 14px;
+          box-shadow: 0 1px 3px rgba(0,0,0,.12); border: 1px solid #e5e2f3; }
+  .card h2 { margin: 0 0 8px; font-size: 18px; color: var(--accent); }
+  .row { display: flex; gap: 10px; }
+  .row > div { flex: 1; height: 56px; border-radius: 10px; display: flex; align-items: center;
+               justify-content: center; color: white; font-weight: bold; }
+  a { color: var(--accent); }
+  .tall { height: 900px; background: repeating-linear-gradient(#fff 0 40px, #eeeaff 40px 80px); }
+</style>
+</head>
+<body>
+<header><h1>Hello from Tangent</h1><p>Parsed by html5ever, styled by Stylo, laid out by Taffy, shaped by Parley, rasterised by vello_cpu.</p></header>
+<main>
+  <section class="card"><h2>Text</h2>
+    <p>Basic <b>bold</b>, <i>italic</i> and <a href="second.html">a link</a>. Line wrapping works
+    across a narrow mobile viewport without any help from GeckoView or WebView.</p></section>
+  <section class="card"><h2>JavaScript</h2>
+    <p>V8 runs page scripts against the engine's DOM: <a href="script.html">open the script demo</a>.</p></section>
+  <section class="card"><h2>Images</h2>
+    <img src="pattern.png" alt="PNG" style="width:100%;border-radius:10px">
+    <div style="height:80px;margin-top:10px;border-radius:10px;background:url(pattern.jpg) center/cover"></div></section>
+  <section class="card"><h2>Flex boxes</h2>
+    <div class="row"><div style="background:#e0533d">1</div><div style="background:#2fa36b">2</div><div style="background:#3d7be0">3</div></div></section>
+  <section class="card"><h2>Scrolling</h2><div class="tall"></div></section>
+</main>
+</body>
+</html>

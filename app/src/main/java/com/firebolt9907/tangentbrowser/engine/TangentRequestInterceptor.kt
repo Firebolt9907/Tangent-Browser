@@ -127,7 +127,7 @@ class TangentRequestInterceptor(
 }
 
 /** Our own package — never hand a page's deep link back to ourselves. */
-private const val OWN_PKG = "com.firebolt9907.tangentbrowser"
+private const val OWN_PKG = com.firebolt9907.tangentbrowser.BuildConfig.APPLICATION_ID
 
 /**
  * Schemes GeckoView renders itself. Anything NOT in this set and NOT a real navigation is treated as

@@ -12,10 +12,21 @@ plugins {
 // push stays inactive and FirefoxSyncController falls back to its foreground polling loop. Drop a
 // Firebase config for applicationId "com.firebolt9907.tangentbrowser" into app/google-services.json
 // to activate push. See AGENTS.md / IMPLEMENTATION.md.
-val firebaseConfigured = file("google-services.json").exists()
+// This branch installs as a separate app (TANGENT_APPLICATION_ID below), so a google-services.json
+// made for the original ID must not activate the plugin — its processGoogleServices task would fail.
+val tangentApplicationId = "com.firebolt9907.tangentbrowser.engine"
+val firebaseConfigured = file("google-services.json").let {
+    it.exists() && it.readText().contains("\"package_name\": \"$tangentApplicationId\"")
+}
 if (firebaseConfigured) {
     apply(plugin = "com.google.gms.google-services")
 }
+
+// ABIs to package: arm64 by default, both with -PsingleAbi=false, or an explicit list via
+// -PtangentAbis=x86_64 (the software emulator used for functional tests is x86_64).
+val tangentAbis: List<String> = (project.findProperty("tangentAbis") as String?)
+    ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
+    ?: if (project.findProperty("singleAbi") != "false") listOf("arm64-v8a") else listOf("arm64-v8a", "x86_64")
 
 // --- Release/distribution inputs (Obtainium) -------------------------------------------------
 // Tagged CI builds inject the version from the git tag and sign with a real upload keystore; a
@@ -47,7 +58,9 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.firebolt9907.tangentbrowser"
+        // Distinct from the original "com.firebolt9907.tangentbrowser" so this engine build installs
+        // side by side with it. The Kotlin package / namespace is unchanged.
+        applicationId = tangentApplicationId
         minSdk = 26
         targetSdk = 36
         versionCode = tangentVersionCode
@@ -56,8 +69,10 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            if (project.findProperty("singleAbi") != "false") {
-                abiFilters += listOf("arm64-v8a")
+            // -PtangentAbis=x86_64 (comma-separated) overrides, e.g. for the x86_64 test emulator.
+            // singleAbi=false without tangentAbis keeps the original "no filter" (all ABIs) behaviour.
+            if (project.findProperty("tangentAbis") != null || project.findProperty("singleAbi") != "false") {
+                abiFilters += tangentAbis
             }
         }
     }
@@ -107,6 +122,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true // Tangent renderer sandbox IPC (engine/tangent/ITangentRenderer.aidl)
     }
     lint {
         // Keep the build honest: lint errors fail the build (so regressions like a bad
@@ -167,6 +183,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.mozilla.lib.publicsuffixlist) // site (eTLD+1) for the Tangent cookie jar
+    implementation(libs.okhttp) // Tangent engine WebSockets (same version already shipped transitively)
     implementation(libs.mozilla.browser.engine.gecko)
     implementation(libs.mozilla.browser.state)
     implementation(libs.mozilla.browser.icons)
@@ -395,3 +413,96 @@ tasks.matching {
         it.name.contains("lint", ignoreCase = true)
 }
     .configureEach { dependsOn(prepareBundledUblock) }
+
+/*
+ * Independent Tangent engine (Rust, engine/). Cross-compiled with cargo-ndk into a generated
+ * jniLibs dir. Opt out with -PtangentEngine=false. If cargo / cargo-ndk / the NDK are missing the
+ * task warns and the APK ships without libtangent_engine.so — the app still builds and runs, and
+ * EnginePreviewActivity explains that the engine is absent (TangentNative.isAvailable == false).
+ * The Gecko browser path never depends on this library.
+ */
+val tangentEngineEnabled = project.findProperty("tangentEngine") != "false"
+val tangentEngineJniLibs = layout.buildDirectory.dir("generated/tangentEngineJniLibs")
+val buildTangentEngine by tasks.registering {
+    group = "tangent"
+    description = "Cross-compile engine/crates/tangent-engine-android with cargo-ndk."
+    val engineDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    val outDir = tangentEngineJniLibs.get().asFile
+    val symbolsDir = layout.buildDirectory.dir("tangentEngineSymbols").get().asFile
+    val abis = tangentAbis
+    val sdkDir = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+        ?: rootProject.file("local.properties").takeIf { it.isFile }?.readLines()
+            ?.firstOrNull { it.startsWith("sdk.dir=") }?.substringAfter("=")
+    val ndkDir = System.getenv("ANDROID_NDK_HOME")?.let(::File)
+        ?: sdkDir?.let { File(it, "ndk").listFiles()?.filter { d -> d.isDirectory }?.maxByOrNull { d -> d.name } }
+    val enabled = tangentEngineEnabled // local copy: the config cache cannot serialize script refs
+    onlyIf { enabled }
+    // The ABI list must be an input: otherwise switching -PtangentAbis reuses the previous ABI's
+    // output and the APK silently ships without the engine (seen: x86_64 output in an arm64 build).
+    inputs.property("abis", abis)
+    inputs.dir(File(engineDir, "crates")).withPropertyName("engineSources")
+    inputs.dir(File(engineDir, "vendor")).withPropertyName("engineVendoredCrates") // patched Stylo/Blitz
+    inputs.file(File(engineDir, "Cargo.toml")).withPropertyName("engineWorkspace")
+    inputs.file(File(engineDir, "Cargo.lock")).optional()
+    outputs.dir(outDir)
+    // A skipped/failed build leaves no library: never consider that up to date, so installing Rust
+    // later (without touching engine sources) still produces the engine on the next build.
+    outputs.upToDateWhen { outDir.walkTopDown().any { it.name.endsWith(".so") } }
+    doLast {
+        // Start clean: if this build fails, a previously built (now ABI-stale) library must not
+        // ship — a JNI signature mismatch would only surface as an UnsatisfiedLinkError at call time.
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+        // The wrapper builds V8 from source for Android (no upstream prebuilts); the first build per
+        // ABI takes hours, later ones reuse engine/target. RUSTY_V8_ARCHIVE skips it entirely.
+        val cmd = mutableListOf("bash", File(engineDir, "tools/v8-android/cargo-ndk.sh").path, "-P", "26", "-o", outDir.path)
+        abis.forEach { cmd += listOf("-t", it) }
+        // tangent-engine-android: the engine (sandboxed renderer process only).
+        // tangent-blit: tiny frame-copy helper for the browser process (no engine, no V8).
+        cmd += listOf("build", "--release", "-p", "tangent-engine-android", "-p", "tangent-blit")
+        val log = File(temporaryDir, "cargo-ndk.log")
+        try {
+            // Output goes to a file (not a pipe we read first) so the timeout below really applies.
+            val pb = ProcessBuilder(cmd).directory(engineDir).redirectErrorStream(true).redirectOutput(log)
+            if (ndkDir != null) pb.environment()["ANDROID_NDK_HOME"] = ndkDir.path
+            val proc = pb.start()
+            val finished = proc.waitFor(6, TimeUnit.HOURS)
+            if (!finished) proc.destroyForcibly()
+            if (!finished || proc.exitValue() != 0) {
+                outDir.deleteRecursively()
+                outDir.mkdirs()
+                logger.warn("[tangent-engine] cargo ndk failed; APK will not contain the engine.\n${log.readText().takeLast(4000)}")
+            } else {
+                // Ship stripped (V8 makes the symbol table ~25 MB); keep unstripped copies beside the
+                // build for symbolicating crash stacks.
+                val strip = ndkDir?.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip")
+                if (strip != null && strip.canExecute()) {
+                    outDir.walkTopDown().filter { it.name == "libtangent_engine.so" || it.name == "libtangent_blit.so" }.forEach { so ->
+                        val keep = File(symbolsDir, so.parentFile.name).apply { mkdirs() }
+                        so.copyTo(File(keep, so.name), overwrite = true)
+                        ProcessBuilder(strip.path, "--strip-unneeded", so.path).inheritIO().start().waitFor()
+                    }
+                }
+                // Fail the build (not the phone) on symbols Android cannot resolve at load time.
+                if (ndkDir != null) {
+                    val libs = outDir.walkTopDown().filter { it.name.endsWith(".so") }.map { it.path }.toList()
+                    val check = ProcessBuilder(listOf("bash", File(engineDir, "tools/check-android-symbols.sh").path, ndkDir.path, "28") + libs)
+                        .redirectErrorStream(true).start()
+                    val report = check.inputStream.bufferedReader().readText()
+                    if (check.waitFor() != 0) {
+                        outDir.deleteRecursively()
+                        throw GradleException("[tangent-engine] unresolved native symbols:\n$report")
+                    }
+                }
+                logger.lifecycle("[tangent-engine] built ${abis.joinToString()} into ${outDir.path}")
+            }
+        } catch (e: GradleException) {
+            throw e // a real defect in the built library: fail loudly, never ship a silent no-engine APK
+        } catch (e: Exception) {
+            logger.warn("[tangent-engine] skipped (${e.message}). Install Rust + `cargo install cargo-ndk` to build it.")
+        }
+    }
+}
+android.sourceSets.getByName("main").jniLibs.srcDir(tangentEngineJniLibs.get().asFile)
+tasks.matching { it.name.startsWith("merge") && (it.name.endsWith("JniLibFolders") || it.name.endsWith("NativeLibs")) }
+    .configureEach { dependsOn(buildTangentEngine) }

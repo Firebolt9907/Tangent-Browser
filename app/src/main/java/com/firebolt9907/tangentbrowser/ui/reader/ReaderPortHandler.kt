@@ -29,22 +29,36 @@ class ReaderPortHandler : MessageHandler {
     /** Maps each registered session to its tab ID so [onPortMessage] can route articles. */
     private val sessionTabIds = mutableMapOf<EngineSession, String>()
 
+    /** GeckoSession each registration was made on: crash recovery swaps it inside the same EngineSession
+     *  (dropping its message delegate), so a changed GeckoSession must re-register. */
+    private val registeredGecko = java.util.WeakHashMap<EngineSession, Int>()
+
     /**
-     * Register this handler for the given session/port-name pair. Safe to call repeatedly for the
-     * same session — replaces the previous handler and disconnects any stale port.
+     * Register this handler for the given session/port-name pair. Idempotent: re-registering the same
+     * session for the same tab is a no-op that KEEPS the connected port. (It used to disconnect and
+     * drop the port on every call, and every reader check calls registerFor() right before
+     * requestExtract() — so the check always found no port, fell back to the ~80 KB javascript:
+     * extractor in the page realm, and the content script's own re-extractions went to a dead port.)
+     * Only a session moving to a different tab replaces the handler and drops the stale port.
      */
     fun registerHandler(
         session: EngineSession,
         tabId: String,
         extension: WebExtension,
     ) {
+        // Identity hash, not the object: holding the GeckoSession here would keep a crashed one alive.
+        val gecko = System.identityHashCode(ReaderExtractor.getGeckoSession(session))
+        if (sessionTabIds[session] == tabId && registeredGecko[session] == gecko) {
+            return
+        }
         val name = PORT_NAME
-        // If we already have a handler for this session, disconnect the old port before replacing.
+        // A session re-bound to a different tab: disconnect the old port before replacing.
         val oldPort = ports.remove(session)
         if (oldPort != null) {
             try { oldPort.disconnect() } catch (_: Exception) {}
         }
         sessionTabIds[session] = tabId
+        registeredGecko[session] = gecko
         extension.registerContentMessageHandler(session, name, this)
         TangentLog.debug(TAG) { "registerHandler tab=$tabId session=$session" }
     }

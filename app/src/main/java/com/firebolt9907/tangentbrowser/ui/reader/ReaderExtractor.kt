@@ -12,7 +12,7 @@ import org.json.JSONArray
 object ReaderExtractor {
     const val BRIDGE_MESSAGE = "tangent-reader"
 
-    private fun getGeckoSession(engineSession: EngineSession): GeckoSession? {
+    internal fun getGeckoSession(engineSession: EngineSession): GeckoSession? {
         if (engineSession !is GeckoEngineSession) return null
         try {
             val field = GeckoEngineSession::class.java.getDeclaredField("geckoSession")

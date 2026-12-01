@@ -43,6 +43,14 @@ if (releaseInput("TANGENT_REQUIRE_RELEASE_SIGNING", "tangentRequireReleaseSignin
 }
 
 android {
+    androidResources {
+        // AAPT's default ignore pattern drops every asset DIRECTORY starting with "_" (`<dir>_*`).
+        // That silently stripped the bundled uBlock Origin's `_locales/`: its manifest uses
+        // __MSG_*__ strings with a default_locale, so Gecko rejected it ("Extension is invalid") and
+        // the browser shipped with no content blocking at all — every ad/tracker script ran on every
+        // page. Same defaults minus `<dir>_*`.
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
+    }
     namespace = "com.firebolt9907.tangentbrowser"
     compileSdk = 37
 

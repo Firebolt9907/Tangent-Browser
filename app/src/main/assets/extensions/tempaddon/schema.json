@@ -1,0 +1,18 @@
+[
+  {
+    "namespace": "tempAddonLoader",
+    "functions": [
+      {
+        "name": "installTemporaryAddon",
+        "type": "function",
+        "async": true,
+        "parameters": [
+          {
+            "name": "path",
+            "type": "string"
+          }
+        ]
+      }
+    ]
+  }
+]

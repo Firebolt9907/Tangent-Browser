@@ -14,6 +14,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.core.content.ContextCompat
 import com.firebolt9907.tangentbrowser.engine.TangentBrowserComponents
 import com.firebolt9907.tangentbrowser.service.TangentDownloadService
@@ -39,10 +41,15 @@ internal fun DownloadBannerHost(
     collapseProgress: () -> Float,
     stack: BannerStackState,
 ) {
-    val state by components.browserState.collectAsStateWithLifecycle()
+    // Downloads only: collecting the whole BrowserState recomposed this host on every store change
+    // (each page-load progress tick, each blocked tracker).
+    val downloadsFlow = remember(components) {
+        components.browserState.map { it.downloads }.distinctUntilChanged()
+    }
+    val downloads by downloadsFlow.collectAsStateWithLifecycle(components.browserState.value.downloads)
     var dismissed by rememberSaveable { mutableStateOf(emptyList<String>()) }
     val openedAt = remember { System.currentTimeMillis() }
-    val download = visibleDownloads(state.downloads.values, private).firstOrNull {
+    val download = visibleDownloads(downloads.values, private).firstOrNull {
         it.id !in dismissed && (it.status != Status.COMPLETED || it.createdTime >= openedAt)
     }
     var last by remember { mutableStateOf<DownloadState?>(null) }

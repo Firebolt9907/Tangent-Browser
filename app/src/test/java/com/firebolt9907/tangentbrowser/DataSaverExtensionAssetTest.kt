@@ -86,4 +86,14 @@ class DataSaverExtensionAssetTest {
         // has to be registered before the first request it is meant to cancel.
         assertTrue(manifest.contains("\"persistent\": true"))
     }
+
+    @Test
+    fun `blocking listener is registered only while the policy is enabled`() {
+        // An always-on blocking listener holds every request of every page for a round trip to the
+        // extension, even with Data Saver off. It must be added/removed from the policy instead.
+        assertTrue(script.contains("removeListener(onBeforeRequest)"))
+        assertTrue("applyPolicy and onDisconnect must resync", script.split("syncListener();").size >= 3)
+        val topLevelAdd = Regex("""(?m)^  browser\.webRequest\.onBeforeRequest\.addListener""")
+        assertTrue("no unconditional top-level addListener", !topLevelAdd.containsMatchIn(script))
+    }
 }

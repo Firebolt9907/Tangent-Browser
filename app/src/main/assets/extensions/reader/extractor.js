@@ -72,15 +72,27 @@ function tangentExtractArticle(rules) {
     return true;
   }
   var BOILERPLATE_SEL = 'nav, aside, footer, form, [role="navigation"], [role="complementary"], [role="banner"], [role="contentinfo"], [class*="share" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="social" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="related" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="newsletter" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="subscribe" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="comment" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="breadcrumb" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="advert" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="sponsor" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="promo" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="credit" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="disclaimer" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="affiliate" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="hawk" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="category" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="toolbar" i]:not([class*="has-" i]):not([class*="with-" i]), [class~="ad" i], [class~="ads" i], [class^="ad-" i], [class*=" ad-" i], [class^="ads-" i], [class*=" ads-" i], [class^="ad_" i], [class*=" ad_" i], [class$="-ad" i], [class*="-ad " i], [class$="-ads" i], [class*="-ads " i], [class*="-ad-" i], [class*="_ad-" i], [class$="_ad" i], [class*="_ad " i], [class*="taboola" i], [id*="taboola" i], [class*="outbrain" i], [id*="outbrain" i], [class*="recirc" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="subscription" i]:not([class*="has-" i]):not([class*="with-" i]), [class*="adthrive" i], [class*="adsbygoogle" i], [class*="mv-ad-box" i], [class*="dfp-ad" i], [id*="google_ads" i]';
+  /* Memo of isBoilerplate per element for the current stop boundary (articleEl). Every block walks
+     up through the same wrappers, and each step is a ~60-clause selector match: un-memoized this was
+     ~0.5 s per extraction on bbc.com. A node's answer is "it or an ancestor below the boundary
+     matches", so one walk can fill in every node on its path. */
+  var __bpCache = new Map();
+  var __bpCacheFor = null;
   function isBoilerplate(el) {
     if (!el || el.nodeType !== 1) return false;
+    if (__bpCacheFor !== articleEl) { __bpCache = new Map(); __bpCacheFor = articleEl; }
     var n = el;
+    var path = [];
+    var res = false;
     while (n && n !== articleEl && n !== document.body && n.nodeType === 1) {
-      if (n.nodeName === 'ARTICLE' || n.nodeName === 'MAIN') { n = n.parentElement; continue; }
-      if (n.matches(BOILERPLATE_SEL)) return true;
+      var hit = __bpCache.get(n);
+      if (hit !== undefined) { res = hit; break; }
+      path.push(n);
+      if (n.nodeName !== 'ARTICLE' && n.nodeName !== 'MAIN' && n.matches(BOILERPLATE_SEL)) { res = true; break; }
       n = n.parentElement;
     }
-    return false;
+    for (var i = 0; i < path.length; i++) __bpCache.set(path[i], res);
+    return res;
   }
   function linkDensity(el) {
     var total = el.textContent.trim().length;

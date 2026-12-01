@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tempaddon@tangent.firebolt9907"
+    }
+  },
+  "name": "Tangent Unpacked Add-on Loader",
+  "description": "Internal bridge for loading unpacked extensions until restart.",
+  "version": "1.0",
+  "hidden": true,
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "experiment_apis": {
+    "tempAddonLoader": {
+      "schema": "schema.json",
+      "parent": {
+        "scopes": ["addon_parent"],
+        "paths": [["tempAddonLoader"]],
+        "script": "api.js"
+      }
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging"
+  ]
+}

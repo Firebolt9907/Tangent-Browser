@@ -1,5 +1,8 @@
 package com.firebolt9907.tangentbrowser.ui.addons
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
@@ -15,6 +18,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.Dp
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
@@ -41,6 +47,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -110,6 +117,7 @@ internal fun AddonsManagerSheetContent(
     installText: String,
     onInstallTextChange: (String) -> Unit,
     onInstall: () -> Unit,
+    onLoadUnpacked: (Uri) -> Unit = {},
     onEnabledChange: (String, Boolean) -> Unit,
     onOpenSettings: (InstalledAddon) -> Unit,
     onOpenQuickSettings: (InstalledAddon) -> Unit,
@@ -120,6 +128,17 @@ internal fun AddonsManagerSheetContent(
     onBack: (() -> Unit)? = null,
 ) {
     val haptics = rememberTangentHaptics()
+    var lastActionWasUnpacked by rememberSaveable { mutableStateOf(false) }
+    var lastUnpackedUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val pickUnpackedFolder = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            lastActionWasUnpacked = true
+            lastUnpackedUri = uri
+            onLoadUnpacked(uri)
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -178,20 +197,55 @@ internal fun AddonsManagerSheetContent(
                     capitalization = KeyboardCapitalization.None,
                     imeAction = ImeAction.Go,
                 ),
-                keyboardActions = KeyboardActions(onGo = { if (canInstall) onInstall() }),
+                keyboardActions = KeyboardActions(onGo = {
+                    if (canInstall) {
+                        lastActionWasUnpacked = false
+                        onInstall()
+                    }
+                }),
             )
             Button(
                 enabled = canInstall,
-                onClick = { haptics.create(); onInstall() },
+                onClick = {
+                    haptics.create()
+                    lastActionWasUnpacked = false
+                    onInstall()
+                },
             ) {
                 Text("Install")
             }
         }
 
+        Spacer(Modifier.height(10.dp))
+
+        OutlinedButton(
+            onClick = {
+                haptics.softClick()
+                pickUnpackedFolder.launch(null)
+            },
+            enabled = !state.isBusy,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                imageVector = Icons.Default.FolderOpen,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Load unpacked (until restart)")
+        }
+
+        val retryAction: (() -> Unit)? = when {
+            state.isBusy -> null
+            lastActionWasUnpacked -> lastUnpackedUri?.let { uri -> { onLoadUnpacked(uri) } }
+            installText.isNotBlank() -> onInstall
+            else -> null
+        }
+
         InstallStatus(
             message = state.message,
             isError = state.isError,
-            onRetry = if (installText.isNotBlank() && !state.isBusy) onInstall else null,
+            onRetry = retryAction,
         )
 
         Spacer(Modifier.height(12.dp))
@@ -200,7 +254,7 @@ internal fun AddonsManagerSheetContent(
             EmptyState(
                 icon = Icons.Default.Extension,
                 title = "No add-ons installed",
-                description = "Install an extension by entering its addons.mozilla.org name or .xpi link above.",
+                description = "Install an extension by entering its addons.mozilla.org name or .xpi link above, or load an unpacked folder until restart.",
             )
         } else {
             LazyColumn {
@@ -319,6 +373,7 @@ private fun AddonRow(
             supportingContent = {
                 val details = buildList {
                     if (addon.isBuiltIn) add("Built in")
+                    if (addon.isTemporary) add("Temporary (until restart)")
                     if (addon.version.isNotBlank()) add("v${addon.version}")
                     if (addon.description.isNotBlank()) add(addon.description)
                 }.joinToString(" - ")

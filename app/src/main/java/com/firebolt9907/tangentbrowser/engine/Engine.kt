@@ -370,10 +370,12 @@ class TangentBrowserComponents(application: Application) {
     private val _selectedTabId = MutableStateFlow(store.state.selectedTabId)
     val selectedTabId: StateFlow<String?> = _selectedTabId.asStateFlow()
 
-    // Derived flow for the tabs list — only emits when tabs are added/removed/reordered, not when
-    // a tab's content (URL, title, loading state) changes. This prevents recomposition of the
-    // tab-overview and grid composables when unrelated tabs update.
+    // Derived flow for the tabs list — emits only when a field the UI reads changes (see
+    // tabListChanged): not on progress ticks of background tabs, blocked-tracker updates, security
+    // info, etc. A plain `!=` on the list compared whole TabSessionState data classes, so it emitted
+    // on every content change of every tab and recomposed all of TangentRoot each time.
     private val _tabsList = MutableStateFlow(store.state.tabs)
+    private var tabsListSelectedId: String? = store.state.selectedTabId
     val tabsList: StateFlow<List<mozilla.components.browser.state.state.TabSessionState>> = _tabsList.asStateFlow()
 
     private val storeSubscription = store.observeManually { state ->
@@ -383,9 +385,13 @@ class TangentBrowserComponents(application: Application) {
         if (_selectedTabId.value != state.selectedTabId) {
             _selectedTabId.value = state.selectedTabId
         }
-        if (_tabsList.value != state.tabs) {
+        if (com.firebolt9907.tangentbrowser.state.tabListChanged(
+                _tabsList.value, state.tabs, state.selectedTabId, tabsListSelectedId,
+            )
+        ) {
             _tabsList.value = state.tabs
         }
+        tabsListSelectedId = state.selectedTabId
     }
 
     // Bridges GeckoView's autofill to our stores: when Gecko detects a login or credit-card field it
@@ -442,6 +448,7 @@ class TangentBrowserComponents(application: Application) {
         // javascript: injection — viewport spacers (invariant #11), theme probe, reader fallback.
         dataSaverController.install(engine)
         addonController.installBundledUblock()
+        addonController.installTempAddonLoader()
         // Funnel both extraction paths (the content-script Port and the javascript: fallback) into
         // the evidence store. ReaderManager is store-less, so the tab -> URL resolution happens here.
         com.firebolt9907.tangentbrowser.ui.reader.ReaderManager.instance.outcomeListener =

@@ -21,6 +21,11 @@ internal object AddressFieldProbe {
         javascript:(function() {
             if (window.__tangentAddressField) return;
             window.__tangentAddressField = true;
+            /* Each send is a synchronous prompt() round trip to the app's UI thread, and this runs on
+               every pointerdown (the start of every scroll). Sending '' unconditionally stalled the
+               page on each touch, so a repeated empty hint is skipped. A real hint is always sent:
+               the host forgets it on (SPA) navigation while this script lives on. */
+            var lastHint = '';
             function report(event) {
                 var el = event ? event.target : document.activeElement;
                 var hint = '';
@@ -37,6 +42,8 @@ internal object AddressFieldProbe {
                         else if (/last.?name|family.?name|surname/.test(label)) hint = 'family-name';
                     }
                 }
+                if (!hint && !lastHint) return;
+                lastHint = hint;
                 var frame = document.createElement('iframe');
                 frame.style.display = 'none';
                 try {

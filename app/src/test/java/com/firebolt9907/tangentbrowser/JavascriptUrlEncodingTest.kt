@@ -62,4 +62,12 @@ class JavascriptUrlEncodingTest {
         assertEquals(" javascript:void 0", asJavascriptUrl(" javascript:void 0"))
         assertEquals("javascript:void%200", encodeJavascriptUrl(asJavascriptUrl("void 0")))
     }
+
+    // report() runs on every pointerdown; a synchronous prompt per touch stalled scrolling.
+    @Test
+    fun `address probe does not send repeated empty hints`() {
+        val script = AddressFieldProbe.buildDetectScript()
+        assertTrue(script.contains("if (!hint && !lastHint) return;"))
+        assertTrue(script.indexOf("if (!hint && !lastHint) return;") < script.indexOf("createElement('iframe')"))
+    }
 }

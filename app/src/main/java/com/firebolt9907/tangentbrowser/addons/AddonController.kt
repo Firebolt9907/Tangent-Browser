@@ -1,11 +1,15 @@
 package com.firebolt9907.tangentbrowser.addons
 
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import mozilla.components.concept.engine.Engine
 import mozilla.components.concept.engine.EngineSession
 import mozilla.components.concept.engine.webextension.Action
@@ -29,8 +33,15 @@ class AddonController(
     private val scope: CoroutineScope,
     context: android.content.Context,
 ) {
+    private val appContext = context.applicationContext
     private val updatePrefs = context.getSharedPreferences("tangent_ublock_updates", android.content.Context.MODE_PRIVATE)
     private var ublockUpdateInFlight = false
+    private var unpackedLoadInFlight = false
+    private val tempAddonLoader = TempAddonLoader()
+    private val stagedDirsByAddonId = mutableMapOf<String, File>()
+    private val startupCleanupJob = scope.launch(Dispatchers.IO) {
+        runCatching { UnpackedAddonStager.cleanupAll(appContext) }
+    }
     private val extensions = mutableMapOf<String, WebExtension>()
     private val promptCallbacks = mutableMapOf<Long, (Boolean) -> Unit>()
     private var nextPromptId = 1L
@@ -62,29 +73,37 @@ class AddonController(
 
     private val delegate = object : WebExtensionDelegate {
         override fun onInstalled(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             remember(extension)
-            setStatus("${extension.displayName()} installed")
+            val verb = if (extension.getMetadata()?.temporary == true) "loaded until restart" else "installed"
+            setStatus("${extension.displayName()} $verb")
         }
 
         override fun onUninstalled(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             extensions.remove(extension.id)
+            deleteStagedDirFor(extension.id)
             publishInstalled()
             setStatus("${extension.displayName()} removed")
         }
 
         override fun onEnabled(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             remember(extension)
         }
 
         override fun onDisabled(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             remember(extension)
         }
 
         override fun onReady(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             remember(extension)
         }
 
         override fun onOptionalPermissionsChanged(extension: WebExtension) {
+            if (extension.id == TempAddonLoader.ID) return
             remember(extension)
         }
 
@@ -185,6 +204,10 @@ class AddonController(
         engine.listInstalledWebExtensions(
             onSuccess = { list ->
                 val existing = list.firstOrNull { it.id == "uBlock0@raymondhill.net" }
+                android.util.Log.i(
+                    "AddonController",
+                    "uBlock Origin present=${existing != null} builtIn=${existing?.isBuiltIn()} enabled=${existing?.isEnabled()}",
+                )
                 if (existing != null && !existing.isBuiltIn()) {
                     remember(existing)
                     checkUblockUpdate(existing)
@@ -193,7 +216,10 @@ class AddonController(
                 engine.installBuiltInWebExtension(
                     id = "uBlock0@raymondhill.net",
                     url = "resource://android/assets/extensions/ublock/",
-                    onSuccess = { remember(it); checkUblockUpdate(it) },
+                    onSuccess = {
+                        android.util.Log.i("AddonController", "built-in uBlock Origin installed enabled=${it.isEnabled()}")
+                        remember(it); checkUblockUpdate(it)
+                    },
                     onError = { setError("Built-in uBlock Origin failed: ${it.readableMessage()}") },
                 )
             },
@@ -255,7 +281,7 @@ class AddonController(
                     // Drop handler bookkeeping for the now-replaced instances so the fresh ones get
                     // their default action delegate (re)attached — required for popup toggling.
                     actionHandlersRegistered.clear()
-                    list.forEach {
+                    list.filterNot { it.id == TempAddonLoader.ID }.forEach {
                         extensions[it.id] = it
                         registerActionHandlerIfNeeded(it)
                     }
@@ -266,6 +292,10 @@ class AddonController(
         )
     }
 
+    fun installTempAddonLoader() {
+        tempAddonLoader.install(engine)
+    }
+
     fun install(input: String) {
         val url = input.toAddonInstallUrl()
         if (url == null) {
@@ -273,6 +303,49 @@ class AddonController(
             return
         }
         installResolvedUrl(url)
+    }
+
+    /**
+     * Stage a user-selected unpacked extension folder (`OpenDocumentTree`) and load it as a
+     * temporary Gecko add-on that stays active until the browser restarts.
+     */
+    fun loadUnpacked(treeUri: Uri) {
+        if (unpackedLoadInFlight) return
+        unpackedLoadInFlight = true
+        setBusy("Loading unpacked add-on...")
+        scope.launch {
+            var stagedDir: File? = null
+            try {
+                startupCleanupJob.join()
+                stagedDir = withContext(Dispatchers.IO) {
+                    UnpackedAddonStager.stageTree(appContext, treeUri)
+                }
+                val result = tempAddonLoader.installTemporary(engine, stagedDir.absolutePath)
+                result.fold(
+                    onSuccess = { loaded ->
+                        if (loaded.id.isNotBlank()) {
+                            val previousDir = stagedDirsByAddonId.put(loaded.id, stagedDir)
+                            if (previousDir != null && previousDir != stagedDir) {
+                                withContext(Dispatchers.IO) { runCatching { previousDir.deleteRecursively() } }
+                            }
+                        }
+                        setStatus("${loaded.name} loaded until restart")
+                        refresh()
+                    },
+                    onFailure = { error ->
+                        withContext(Dispatchers.IO) { runCatching { stagedDir.deleteRecursively() } }
+                        setError("Could not load unpacked add-on: ${error.readableMessage()}")
+                    },
+                )
+            } catch (t: Throwable) {
+                stagedDir?.let { dir ->
+                    withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+                }
+                setError("Could not load unpacked add-on: ${t.readableMessage()}")
+            } finally {
+                unpackedLoadInFlight = false
+            }
+        }
     }
 
     /** Intercept AMO download/`.xpi` URLs from the in-page click bridge. */
@@ -335,11 +408,19 @@ class AddonController(
             ext = extension,
             onSuccess = {
                 extensions.remove(addonId)
+                deleteStagedDirFor(addonId)
                 publishInstalled()
                 setStatus("${extension.displayName()} removed")
             },
             onError = { _, throwable -> setError("Remove failed: ${throwable.readableMessage()}") },
         )
+    }
+
+    private fun deleteStagedDirFor(addonId: String) {
+        val dir = stagedDirsByAddonId.remove(addonId) ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { dir.deleteRecursively() }
+        }
     }
 
     fun respondToPrompt(promptId: Long, accepted: Boolean) {
@@ -496,6 +577,9 @@ class AddonController(
     }
 
     private fun setError(message: String) {
+        // Also to logcat: install failures (e.g. the bundled uBlock Origin) were only visible inside
+        // the Add-ons sheet, so a silently missing content blocker went unnoticed.
+        android.util.Log.w("AddonController", message)
         _state.update { it.copy(isBusy = false, message = message, isError = true) }
     }
 }
@@ -519,6 +603,8 @@ data class InstalledAddon(
     val hasQuickSettings: Boolean = false,
     /** Shipped with the app (a `resource://` extension) — never removable. */
     val isBuiltIn: Boolean = false,
+    /** Loaded temporarily (e.g. unpacked folder) — clears automatically on restart. */
+    val isTemporary: Boolean = false,
 )
 
 data class AddonPermissionPrompt(
@@ -539,6 +625,7 @@ private fun WebExtension.toInstalledAddon(hasQuickSettings: Boolean): InstalledA
         optionsPageUrl = getMetadata()?.optionsPageUrl?.takeIf { it.isNotBlank() },
         hasQuickSettings = hasQuickSettings,
         isBuiltIn = isBuiltIn() || id == "uBlock0@raymondhill.net",
+        isTemporary = getMetadata()?.temporary == true,
     )
 
 private fun WebExtension.displayName(): String =

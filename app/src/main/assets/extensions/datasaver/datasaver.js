@@ -135,11 +135,30 @@
     return { cancel: true };
   }
 
-  browser.webRequest.onBeforeRequest.addListener(
-    onBeforeRequest,
-    { urls: ['<all_urls>'] },
-    ['blocking'],
-  );
+  /* Registered ONLY while the policy is enabled. A blocking webRequest listener makes Gecko hold
+     every request (each image, script, font...) until this background page answers, which costs a
+     cross-process round trip plus parent-main-thread work per request even when the answer is
+     "don't block". Data Saver is off nearly all the time, so an always-on listener taxed every
+     page load for nothing. */
+  var listening = false;
+  function syncListener() {
+    var want = !!policy.enabled;
+    if (want === listening) return;
+    try {
+      if (want) {
+        browser.webRequest.onBeforeRequest.addListener(
+          onBeforeRequest,
+          { urls: ['<all_urls>'] },
+          ['blocking'],
+        );
+      } else {
+        browser.webRequest.onBeforeRequest.removeListener(onBeforeRequest);
+      }
+      listening = want;
+    } catch (e) {
+      /* leave `listening` unchanged so the next policy push retries */
+    }
+  }
 
   function applyPolicy(next) {
     policy = {
@@ -151,6 +170,7 @@
       exemptHosts: toSet(next.exemptHosts),
     };
     if (next.resetStats) blocked = 0;
+    syncListener();
   }
 
   function connect() {
@@ -169,6 +189,7 @@
       // never be the reason a page silently renders without its assets once the controller that owns
       // the policy is gone.
       policy.enabled = false;
+      syncListener();
     });
   }
 

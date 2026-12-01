@@ -4,5 +4,15 @@
     <application>
         <!-- Lets Perfetto / simpleperf sample this non-debuggable build. -->
         <profileable android:shell="true" tools:targetApi="29" />
+        <!-- Gecko profiler control from adb (see GeckoProfilerReceiver). DUMP = shell/system only. -->
+        <receiver
+            android:name="com.firebolt9907.tangentbrowser.profiling.GeckoProfilerReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.firebolt9907.tangentbrowser.PROFILER_START" />
+                <action android:name="com.firebolt9907.tangentbrowser.PROFILER_STOP" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

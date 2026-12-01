@@ -308,6 +308,7 @@ fun AaSheet(
                     installText = installText,
                     onInstallTextChange = { installText = it },
                     onInstall = { addonController.install(installText) },
+                    onLoadUnpacked = addonController::loadUnpacked,
                     onEnabledChange = addonController::setEnabled,
                     onOpenSettings = onOpenAddonSettings,
                     onOpenQuickSettings = onOpenAddonQuickSettings,

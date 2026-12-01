@@ -127,7 +127,10 @@ class ViewportSpacerScriptTest {
         assertTrue(s.contains("__tangentStickyIO"))
         assertTrue(s.contains("new IntersectionObserver"))
         assertFalse("scroll must not trigger the full inset walk", s.contains("addEventListener('scroll',schedule"))
-        assertTrue("scroll updates only the pinned fill", s.contains("addEventListener('scroll',queuePaint"))
+        assertTrue(
+            "scroll refreshes paint and records that the page is moving",
+            s.contains(Regex("""window\.__tangentLastScrollMs=Date\.now\(\);\s*queuePaint\(\);""")),
+        )
     }
 
     @Test
@@ -429,7 +432,8 @@ class ViewportSpacerScriptTest {
         )
         assertTrue(
             "the spacer's inline style is only written when it actually changes",
-            s.contains("if(el.style.cssText!==css)el.style.cssText=css"),
+            s.contains("el.__tangentBottomCss!==css||el.style.cssText!==el.__tangentAppliedBottomCss") &&
+                s.contains("el.__tangentAppliedBottomCss=el.style.cssText"),
         )
         assertTrue(
             "attribute writes are idempotent too",
@@ -437,8 +441,9 @@ class ViewportSpacerScriptTest {
                 s.contains("if(el.dataset.tangentIgnoreSafeTop!=='true')"),
         )
         assertTrue(
-            "the observer counts our own style element (and its text node) as ours",
-            s.contains("r.target.id===styleId||(r.target.parentElement&&r.target.parentElement.id===styleId)"),
+            "the observer pauses during our own writes, then watches the spacer's parent and style",
+            s.contains(Regex("""observer\.disconnect\(\);\s*ensureStyle\(\);\s*ensureSpacer\(\);""")) &&
+                s.contains("document.documentElement,document.head,document.body,document.getElementById(styleId)"),
         )
         assertTrue(
             "the style element is marked so the TOP spacer's walk skips it as well",
